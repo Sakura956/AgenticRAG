@@ -1,0 +1,25 @@
+# 本地开发编排：MySQL 8 + Redis（后端 / 前端开发期用 uvicorn / vite 直接起）
+version: "3.8"
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: agentic-rag-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: rag
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    # aiomysql 尚不支持 caching_sha2_password，强制使用 mysql_native_password
+    command: --default-authentication-plugin=mysql_native_password
+
+  redis:
+    image: redis:7-alpine
+    container_name: agentic-rag-redis
+    ports:
+      - "6379:6379"
+
+volumes:
+  mysql_data:

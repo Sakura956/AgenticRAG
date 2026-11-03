@@ -1,0 +1,118 @@
+"""Embedding 客户端：把文本转为向量。
+
+生产路径走 OpenAI 兼容接口（复用用户在 model_configs 配置的 base_url / api_key / 模型名）；
+当用户尚未配置（缺 base_url / api_key / 模型名）时，降级为确定性的伪向量，
+保证无 key 环境下整条入库管线仍可跑通、Chroma count 仍会增加，方便本地联调验证。
+"""
+import hashlib
+import logging
+import math
+from typing import Protocol
+
+logger = logging.getLogger(__name__)
+
+# 降级伪向量的维度（与真实 embedding 无关，仅供本地验证流程）
+_FALLBACK_DIM = 384
+
+
+class Embedder(Protocol):
+    """embedding 抽象：文本列表 → 向量列表。"""
+
+    async def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        """对一组文本批量转向量，返回与输入等长的向量列表。"""
+        ...
+
+
+class OpenAIEmbedder:
+    """OpenAI 兼容 embedding 客户端（异步）。"""
+
+    def __init__(self, base_url: str, api_key: str, model: str) -> None:
+        # 延迟导入，避免无 openai 时整个模块导入失败
+        from openai import AsyncOpenAI
+
+        self._client = AsyncOpenAI(base_url=base_url, api_key=api_key)
+        self._model = model
+
+    async def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        """调用 /embeddings 批量转向量。"""
+        resp = await self._client.embeddings.create(model=self._model, input=texts)
+        # 按输入顺序对齐（OpenAI 返回 order 与输入一致）
+        return [item.embedding for item in resp.data]
+
+
+class VolcanoArkEmbedder:
+    """火山方舟 embedding 客户端：走 /embeddings/multimodal 端点。
+
+    火山方舟的 Doubao-embedding 系列是非标准 multimodal 端点：
+    - input 用 {"type": "text", "text": ...} 封装，标准 OpenAI SDK 不适用；
+    - 每次请求只返回单个 dense embedding（不支持批量），故逐条请求。
+    """
+
+    def __init__(self, base_url: str, api_key: str, model: str) -> None:
+        self._base_url = base_url
+        self._api_key = api_key
+        self._model = model
+
+    async def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        """对文本列表逐条转向量（火山 multimodal 端点不支持批量）。"""
+        import httpx
+
+        async with httpx.AsyncClient(
+            base_url=self._base_url,
+            headers={"Authorization": f"Bearer {self._api_key}"},
+            timeout=60.0,
+        ) as client:
+            embeddings: list[list[float]] = []
+            for text in texts:
+                resp = await client.post(
+                    "/embeddings/multimodal",
+                    json={
+                        "model": self._model,
+                        "input": [{"type": "text", "text": text}],
+                        "encoding_format": "float",
+                    },
+                )
+                resp.raise_for_status()
+                embeddings.append(resp.json()["data"]["embedding"])
+            return embeddings
+
+
+class DeterministicEmbedder:
+    """确定性伪向量：基于文本哈希生成归一化向量，仅用于无 key 开发验证。"""
+
+    def __init__(self, dim: int = _FALLBACK_DIM) -> None:
+        self._dim = dim
+
+    async def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        """对每段文本生成确定性伪向量。"""
+        return [self._embed_one(text) for text in texts]
+
+    def _embed_one(self, text: str) -> list[float]:
+        """用 sha256 字节 + 字符分布混合得到一个 dim 维、归一化的伪向量。"""
+        vec = [0.0] * self._dim
+        digest = hashlib.sha256(text.encode("utf-8")).digest()
+        for i, byte in enumerate(digest):
+            vec[i % self._dim] += (byte - 128) / 128.0
+        # 叠加字符分布，提升不同文本间的区分度
+        for ch in text:
+            vec[ord(ch) % self._dim] += 0.05
+        norm = math.sqrt(sum(x * x for x in vec)) or 1.0
+        return [x / norm for x in vec]
+
+
+def build_embedder(
+    base_url: str | None, api_key: str | None, model: str | None
+) -> Embedder:
+    """构造 embedder：配置齐全走 OpenAI 兼容接口，否则降级为确定性伪向量。
+
+    火山方舟（base_url 含 volces.com）走非标准 multimodal 端点，用专用客户端。
+    """
+    if base_url and api_key and model:
+        if "volces.com" in base_url:
+            return VolcanoArkEmbedder(base_url=base_url, api_key=api_key, model=model)
+        return OpenAIEmbedder(base_url=base_url, api_key=api_key, model=model)
+    logger.warning(
+        "未配置默认 embedding（base_url / api_key / embedding_model_name 缺失），"
+        "已降级为确定性伪向量，仅用于本地流程验证，请在生产环境补齐配置。"
+    )
+    return DeterministicEmbedder()
