@@ -7,14 +7,14 @@ import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.repo.doc_chunk_repo import DocChunkRepo
-from app.repo.doc_index_repo import DocIndexRepo
-from app.repo.document_repo import DocumentRepo
-from app.repo.embedding import as_langchain_embeddings
-from app.repo.file_loader import load_document
-from app.repo.models import DocChunk, DocIndexRecord
-from app.repo.text_splitter import build_chunks
-from app.repo.vector_store import ChromaLangChainVectorStore
+from app.repo.repositories.doc_chunk_repo import DocChunkRepo
+from app.repo.repositories.doc_index_repo import DocIndexRepo
+from app.repo.repositories.document_repo import DocumentRepo
+from app.repo.clients.embedding import as_langchain_embeddings
+from app.repo.ingest.file_loader import load_document
+from app.repo.db.models import DocChunk, DocIndexRecord
+from app.repo.ingest.text_splitter import build_chunks
+from app.repo.vector.vector_store import ChromaLangChainVectorStore
 from app.service.embedder_factory import resolve_embedder
 from app.types.document import DocumentStatus
 

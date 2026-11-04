@@ -25,8 +25,8 @@ from pathlib import Path
 # 让脚本能 import 项目内的 app 包（脚本位于 api/scripts/ 下）
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.repo.database import SessionLocal  # noqa: E402
-from app.repo.user_repo import UserRepo  # noqa: E402
+from app.repo.db.database import SessionLocal  # noqa: E402
+from app.repo.repositories.user_repo import UserRepo  # noqa: E402
 from app.service.retrieval_service import RetrievalService  # noqa: E402
 
 

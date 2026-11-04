@@ -2,9 +2,9 @@
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.repo.document_repo import DocumentRepo
-from app.repo.folder_repo import FolderRepo
-from app.repo.models import Folder
+from app.repo.repositories.document_repo import DocumentRepo
+from app.repo.repositories.folder_repo import FolderRepo
+from app.repo.db.models import Folder
 from app.repo.queue import enqueue_cleanup_document
 from app.types.folder import FolderCreate, FolderResponse, FolderUpdate
 

@@ -12,10 +12,10 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.config.settings import get_settings
-from app.repo.database import Base
+from app.repo.db.database import Base
 
 # 导入 models 以确保所有表被注册进 Base.metadata（autogenerate 依赖它）
-import app.repo.models  # noqa: F401
+import app.repo.db.models  # noqa: F401
 
 # 读取 alembic.ini 中配置的日志
 config = context.config

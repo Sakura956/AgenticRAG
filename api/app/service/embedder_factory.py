@@ -7,9 +7,9 @@ index_service（入库）与 retrieval_service（检索）都需要按同一套�
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.settings import get_settings
-from app.repo import embedding as embedding_repo
+from app.repo.clients import embedding as embedding_repo
 from app.repo.crypto import decrypt_secret
-from app.repo.model_config_repo import ModelConfigRepo
+from app.repo.repositories.model_config_repo import ModelConfigRepo
 
 
 async def resolve_embedder(db: AsyncSession, user_id: int):

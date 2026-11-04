@@ -2,7 +2,7 @@
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.repo.models import Folder
+from app.repo.db.models import Folder
 
 
 class FolderRepo:

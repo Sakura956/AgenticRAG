@@ -4,10 +4,10 @@ from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.repo.doc_chunk_repo import DocChunkRepo
-from app.repo.doc_index_repo import DocIndexRepo
-from app.repo.document_repo import DocumentRepo
-from app.repo.vector_store import VectorStore
+from app.repo.repositories.doc_chunk_repo import DocChunkRepo
+from app.repo.repositories.doc_index_repo import DocIndexRepo
+from app.repo.repositories.document_repo import DocumentRepo
+from app.repo.vector.vector_store import VectorStore
 
 logger = logging.getLogger(__name__)
 

@@ -2,7 +2,7 @@
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.repo.user_repo import UserRepo
+from app.repo.repositories.user_repo import UserRepo
 from app.service.security import (
     create_access_token,
     decode_access_token,

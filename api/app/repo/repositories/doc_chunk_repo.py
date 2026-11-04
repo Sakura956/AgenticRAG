@@ -2,7 +2,7 @@
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.repo.models import DocChunk, Document
+from app.repo.db.models import DocChunk, Document
 
 
 class DocChunkRepo:

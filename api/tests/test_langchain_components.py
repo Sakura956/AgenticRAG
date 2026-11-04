@@ -6,12 +6,12 @@ import asyncio
 
 from langchain_core.messages import AIMessage, AIMessageChunk
 
-from app.repo.embedding import DeterministicEmbedder, as_langchain_embeddings
-from app.repo.file_loader import load_document
-from app.repo.llm_client import content_to_text, usage_to_dict
-from app.repo.retriever import KnowledgeBaseRetriever
-from app.repo.text_splitter import build_chunks
-from app.repo.vector_store import ChromaLangChainVectorStore
+from app.repo.clients.embedding import DeterministicEmbedder, as_langchain_embeddings
+from app.repo.ingest.file_loader import load_document
+from app.repo.clients.llm_client import content_to_text, usage_to_dict
+from app.repo.vector.retriever import KnowledgeBaseRetriever
+from app.repo.ingest.text_splitter import build_chunks
+from app.repo.vector.vector_store import ChromaLangChainVectorStore
 from app.service.agent_graph import build_rag_graph
 from app.service.prompts import REJECT_ANSWER
 from app.service.retrieval_service import RetrievalOutcome, RetrievedChunk

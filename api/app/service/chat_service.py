@@ -23,12 +23,12 @@ from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.settings import get_settings
-from app.repo.chat_message_repo import ChatMessageRepo
-from app.repo.conversation_repo import ConversationRepo
+from app.repo.repositories.chat_message_repo import ChatMessageRepo
+from app.repo.repositories.conversation_repo import ConversationRepo
 from app.repo.crypto import decrypt_secret
-from app.repo.llm_client import ChatClient, content_to_text, usage_to_dict
-from app.repo.model_config_repo import ModelConfigRepo
-from app.repo.models import ChatMessage, Conversation
+from app.repo.clients.llm_client import ChatClient, content_to_text, usage_to_dict
+from app.repo.repositories.model_config_repo import ModelConfigRepo
+from app.repo.db.models import ChatMessage, Conversation
 from app.service.agent_graph import build_rag_graph, run_rag_graph
 from app.service.context_builder import (
     build_kb_sources_and_context,

@@ -2,7 +2,7 @@
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.repo.models import Conversation
+from app.repo.db.models import Conversation
 
 
 class ConversationRepo:

@@ -12,18 +12,18 @@ from dataclasses import dataclass, field
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.repo.doc_chunk_repo import DocChunkRepo
-from app.repo.document_repo import DocumentRepo
-from app.repo.folder_repo import FolderRepo
-from app.repo.models import Folder
-from app.repo.embedding import as_langchain_embeddings
-from app.repo.retriever import (
+from app.repo.repositories.doc_chunk_repo import DocChunkRepo
+from app.repo.repositories.document_repo import DocumentRepo
+from app.repo.repositories.folder_repo import FolderRepo
+from app.repo.db.models import Folder
+from app.repo.clients.embedding import as_langchain_embeddings
+from app.repo.vector.retriever import (
     KnowledgeBaseRetriever,
     _tokenize,
     build_bm25_retriever,
     build_hybrid_retriever,
 )
-from app.repo.vector_store import ChromaLangChainVectorStore
+from app.repo.vector.vector_store import ChromaLangChainVectorStore
 from app.service.embedder_factory import resolve_embedder
 
 # RRF 融合常数：score = Σ 1/(k + rank)，k 越大排名越「抹平」
@@ -40,7 +40,7 @@ _CONTEXT_LIMIT = 6
 # 低相关兜底阈值：向量路 top1 的余弦相似度低于该值，判定「知识库无充分依据」而拒答
 _SIMILARITY_THRESHOLD = 0.35
 
-# 兼容旧 import：分词函数已迁到 repo/retriever.py
+# 兼容旧 import：分词函数已迁到 repo/vector/retriever.py
 __all__ = [
     "RetrievalService",
     "RetrievalOutcome",

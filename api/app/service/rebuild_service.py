@@ -10,9 +10,9 @@ import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.repo.doc_chunk_repo import DocChunkRepo
-from app.repo.embedding import as_langchain_embeddings
-from app.repo.vector_store import VectorStore
+from app.repo.repositories.doc_chunk_repo import DocChunkRepo
+from app.repo.clients.embedding import as_langchain_embeddings
+from app.repo.vector.vector_store import VectorStore
 from app.service.embedder_factory import resolve_embedder
 
 logger = logging.getLogger(__name__)

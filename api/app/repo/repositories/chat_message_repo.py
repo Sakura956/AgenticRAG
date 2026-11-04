@@ -2,7 +2,7 @@
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.repo.models import ChatMessage
+from app.repo.db.models import ChatMessage
 
 
 class ChatMessageRepo:

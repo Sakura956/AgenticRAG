@@ -129,7 +129,7 @@
 - **原因**：chromadb 0.6.3 是按 posthog 2.x/3.x 写的，pip 装到了 7.x，`capture()` 签名变了。
 - **影响**：仅遥测上报失败，不影响功能；但每次向量操作都会刷一行 warning，日志噪音很大。
 - **解决**：`requirements.txt` 已显式锁 `posthog>=3.5,<4`；同时
-  [vector_store.py](api/app/repo/vector_store.py) 创建 client 时传 `anonymized_telemetry=False`，
+  [vector_store.py](api/app/repo/vector/vector_store.py) 创建 client 时传 `anonymized_telemetry=False`，
   双保险（3.x 会真正尊重该开关，不再尝试上报）。
 
 ### 9. Redis 需手动启动（本机原生安装，非 docker）
@@ -161,7 +161,7 @@
 - **原因**：火山方舟的 Doubao-embedding 系列（如 `doubao-embedding-vision-251215`）走
   `/embeddings/multimodal`，input 需用 `{"type": "text", "text": ...}` 封装（为图文多模态设计）；
   该端点每次只产出一个 dense embedding，**不支持像 OpenAI 那样批量返回**。
-- **解决**：在 [embedding.py](api/app/repo/embedding.py) 写了专用 `VolcanoArkEmbedder`，
+- **解决**：在 [embedding.py](api/app/repo/clients/embedding.py) 写了专用 `VolcanoArkEmbedder`，
   按 base_url 含 `volces.com` 自动分流，逐条 POST 并解析 `data["embedding"]`。
   - 注意：逐条请求对 chunk 多的文档较慢、易触 QPS 上限；追求效率可换文本版
     `doubao-embedding-text-*` 模型（走标准 `/embeddings` 端点、支持批量）。

@@ -21,7 +21,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.repo.database import Base
+from app.repo.db.database import Base
 from app.types.document import DocumentStatus
 
 

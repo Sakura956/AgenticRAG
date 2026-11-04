@@ -6,8 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.settings import get_settings
 from app.repo.crypto import decrypt_secret, encrypt_secret
-from app.repo.model_config_repo import ModelConfigRepo
-from app.repo.models import ModelConfig
+from app.repo.repositories.model_config_repo import ModelConfigRepo
+from app.repo.db.models import ModelConfig
 from app.repo.queue import enqueue_rebuild_embeddings
 from app.types.model_config import (
     ModelConfigCreate,

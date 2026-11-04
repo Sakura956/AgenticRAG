@@ -18,7 +18,7 @@ from langchain_core.documents import Document
 from langchain_core.retrievers import BaseRetriever
 from pydantic import ConfigDict, PrivateAttr
 
-from app.repo.vector_store import ChromaLangChainVectorStore
+from app.repo.vector.vector_store import ChromaLangChainVectorStore
 
 # 匹配「英文/数字连续串」或「单个中文字符」
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9]+|[一-鿿]")

@@ -2,7 +2,7 @@
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.repo.models import DocIndexRecord
+from app.repo.db.models import DocIndexRecord
 
 
 class DocIndexRepo:

@@ -1,7 +1,7 @@
 """联网搜索服务单元测试：外部失败必须降级为空结果，不影响对话主链路。"""
 import asyncio
 
-from app.repo import web_search
+from app.repo.clients import web_search
 from app.service.web_search_service import WebSearchService
 from app.types.web import WebResult
 
