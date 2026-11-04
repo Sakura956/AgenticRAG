@@ -78,7 +78,8 @@ worker/    ARQ 任务函数与 WorkerSettings
 
 约束：
 
-- `chromadb` 只允许出现在 `repo/vector_store.py`；其余代码通过 `VectorStore` / `RebuildService` 使用。
+- `chromadb` 只允许出现在 `repo/vector_store.py`；其余代码通过 `VectorStore` / `ChromaLangChainVectorStore` 使用。
+- Provider SDK（`openai` / `langchain-openai` / `chromadb` / `sqlalchemy`）只允许出现在 `repo/`；`service/` 可以使用 `langchain-core` / `langgraph` 的编排原语（LCEL、消息类型、StateGraph）。
 - 数据库访问走 `repo/*_repo.py`；service 持有 `AsyncSession` 负责事务边界（commit/rollback）。
 - 路由层只做参数绑定和调用 service，不写业务分支。
 
@@ -96,11 +97,13 @@ worker/    ARQ 任务函数与 WorkerSettings
 
 `ChatService` 根据 `use_kb` 分流：
 
-1. 查询改写（多轮指代）→ `RetrievalService.search`
-2. 向量路：Chroma `query`（强制 `user_id`，可选 `folder_id`）
-3. BM25 路：从 `doc_chunks` 加载文本（同一过滤条件）
-4. RRF 融合（k=60），取前 6 条拼上下文与 `sources`
-5. 拒答门槛：向量路 top1 相似度 < 0.35 或无结果 → 固定拒答；`use_web=true` 且配置了 `TAVILY_API_KEY` 时先尝试联网兜底
+- 普通对话：LCEL 链（`ChatPromptTemplate | ChatOpenAI`），多轮历史用 LangChain 消息类型 + `trim_messages`。
+- 知识库对话：LangGraph 状态机（`service/agent_graph.py`）：
+  1. 查询改写（多轮指代）→ LCEL 链
+  2. 向量路：`KnowledgeBaseRetriever` → `ChromaLangChainVectorStore`（强制 `user_id`，可选 `folder_id`）
+  3. BM25 路：`BM25Retriever`，从 `doc_chunks` 加载文本（同一过滤条件，中文 `preprocess_func`）
+  4. `EnsembleRetriever` RRF 融合（c=60，`id_key="chunk_key"`），取前 6 条拼上下文与 `sources`
+  5. 拒答门槛：向量路 top1 相似度 < 0.35 或无结果 → 固定拒答；`use_web=true` 且配置了 `TAVILY_API_KEY` 时走 `web_search` 节点联网兜底
 
 SSE 事件契约（`POST /chat/stream`）：`status` → `sources` → `token*` → `done`（含 conversation_id/usage），异常发 `error`，空闲发 `heartbeat`。前端 `frontend/src/api/chat.ts` 用 fetch + ReadableStream 解析。
 

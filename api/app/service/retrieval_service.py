@@ -1,10 +1,12 @@
-"""检索业务编排：双路召回（向量 + BM25）→ RRF 融合 → 低相关兜底 → 引用溯源。
+"""检索业务编排：LangChain 双路召回（向量 + BM25）→ RRF 融合 → 低相关兜底。
 
-阶段 4 的核心检索管线，供 chat_service 在 use_kb=True 时调用。严格分层：
-- 只 import repo（chromadb / sqlalchemy / rank_bm25 等数据与算法访问都收在 repo 层或本层）；
-- 返回给 chat_service 的是结构化的 RetrievedChunk 列表，不传裸 dict / ORM 对象。
+阶段 8 起检索内核换成 LangChain：
+- 向量路：``KnowledgeBaseRetriever`` → ``ChromaLangChainVectorStore``（保留租户过滤与跨进程刷新）
+- BM25 路：``BM25Retriever`` + 中文 ``preprocess_func``
+- 融合：``EnsembleRetriever``（内部即 RRF，c=60）
+
+service 层只负责「阈值判断 + 转成业务结构」，不直接碰 Chroma / langchain 细节。
 """
-import re
 from dataclasses import dataclass, field
 
 from fastapi import HTTPException, status
@@ -14,10 +16,18 @@ from app.repo.doc_chunk_repo import DocChunkRepo
 from app.repo.document_repo import DocumentRepo
 from app.repo.folder_repo import FolderRepo
 from app.repo.models import Folder
-from app.repo.vector_store import VectorStore
+from app.repo.embedding import as_langchain_embeddings
+from app.repo.retriever import (
+    KnowledgeBaseRetriever,
+    _tokenize,
+    build_bm25_retriever,
+    build_hybrid_retriever,
+)
+from app.repo.vector_store import ChromaLangChainVectorStore
 from app.service.embedder_factory import resolve_embedder
 
 # RRF 融合常数：score = Σ 1/(k + rank)，k 越大排名越「抹平」
+# EnsembleRetriever 内部同样使用 c=60；这里只用于给 sources.score 一个近似的展示值
 _RRF_K = 60
 
 # 双路各自召回条数（融合前）
@@ -30,8 +40,13 @@ _CONTEXT_LIMIT = 6
 # 低相关兜底阈值：向量路 top1 的余弦相似度低于该值，判定「知识库无充分依据」而拒答
 _SIMILARITY_THRESHOLD = 0.35
 
-# 匹配「英文/数字连续串」或「单个中文字符」
-_TOKEN_RE = re.compile(r"[a-zA-Z0-9]+|[\u4e00-\u9fff]")
+# 兼容旧 import：分词函数已迁到 repo/retriever.py
+__all__ = [
+    "RetrievalService",
+    "RetrievalOutcome",
+    "RetrievedChunk",
+    "_tokenize",
+]
 
 
 @dataclass
@@ -58,34 +73,6 @@ class RetrievalOutcome:
     # 是否因「无结果」或「低相关」而需要拒答
     rejected: bool = False
     reject_reason: str | None = None
-
-
-def _tokenize(text: str) -> list[str]:
-    """中文友好的分词：中文按「单字 + 相邻两字 bigram」切，英文/数字按词切。
-
-    单字保证短查询能命中；bigram 捕捉词义；虚词（「的/了/是」）因在语料中高频、
-    idf 低而自动被压低权重，无需手工维护停用词表。
-    """
-    parts = _TOKEN_RE.findall(text)
-    cjk_buffer: list[str] = []
-    tokens: list[str] = []
-
-    def flush() -> None:
-        """把累积的中文字符序列展开为单字 + bigram。"""
-        for single in cjk_buffer:
-            tokens.append(single)
-        for i in range(len(cjk_buffer) - 1):
-            tokens.append(cjk_buffer[i] + cjk_buffer[i + 1])
-
-    for part in parts:
-        if re.fullmatch(r"[a-zA-Z0-9]+", part):
-            flush()
-            cjk_buffer = []
-            tokens.append(part.lower())
-        else:
-            cjk_buffer.append(part)
-    flush()
-    return tokens
 
 
 class RetrievalService:
@@ -149,108 +136,68 @@ class RetrievalService:
         self, user_id: int, query: str, folder_id: int | None, hybrid: bool
     ) -> tuple[list[RetrievedChunk], float | None]:
         """召回 + 融合核心，返回（排序后的命中, 向量路 top1 相似度）。"""
-        # 0) 查询向量化
-        embedder = await resolve_embedder(self.db, user_id)
-        query_vec = (await embedder.embed_texts([query]))[0]
+        lc_embeddings = as_langchain_embeddings(
+            await resolve_embedder(self.db, user_id)
+        )
 
-        # 1) 向量路：Chroma similarity search（强制 user_id 过滤）
-        vector_hits = VectorStore().search(
+        # 删除一致性：剔除已软删文档的命中（不等 cleanup 任务完成也立即生效）
+        active_doc_ids = set(
+            await DocumentRepo(self.db).list_active_ids(user_id)
+        )
+
+        vector_retriever = KnowledgeBaseRetriever(
+            store=ChromaLangChainVectorStore(
+                user_id=user_id,
+                folder_id=folder_id,
+                embedding=lc_embeddings,
+            ),
+            embedder=lc_embeddings,
             user_id=user_id,
-            query_embeddings=[query_vec],
             folder_id=folder_id,
             top_k=_VECTOR_TOP_K,
+            active_doc_ids=active_doc_ids,
         )
-        # 1.5) 删除一致性：剔除已软删文档的命中（不等 cleanup 任务完成也立即生效）
-        active_doc_ids = await DocumentRepo(self.db).list_active_ids(user_id)
-        vector_hits = [
-            hit
-            for hit in vector_hits
-            if int(hit["metadata"].get("document_id", 0)) in active_doc_ids
-        ]
-        # 向量路 top1 的余弦相似度，作为低相关兜底的门槛（与 RRF 融合结果无关）
+
+        if hybrid:
+            chunks = await DocChunkRepo(self.db).list_for_bm25(user_id, folder_id)
+            bm25_retriever = build_bm25_retriever(chunks, k=_BM25_TOP_K)
+            if bm25_retriever is None:
+                documents = await vector_retriever.ainvoke(query)
+            else:
+                retriever = build_hybrid_retriever(
+                    vector_retriever, bm25_retriever
+                )
+                documents = await retriever.ainvoke(query)
+        else:
+            documents = await vector_retriever.ainvoke(query)
+
+        # 向量路 top1 的余弦相似度，作为低相关兜底的门槛（与融合排序无关）
         vector_top1_similarity = (
-            1.0 - float(vector_hits[0]["distance"]) if vector_hits else None
+            float(vector_retriever.last_docs[0].metadata["similarity"])
+            if vector_retriever.last_docs
+            else None
         )
 
-        # 2) RRF 融合（按 rank，天然规避两路量级差异）
-        rrf_scores: dict[str, float] = {}
+        # EnsembleRetriever 按 id_key 去重，这里再做一次保底去重
         chunk_map: dict[str, RetrievedChunk] = {}
-
-        for rank, hit in enumerate(vector_hits):
-            key = _vector_key(hit["metadata"])
-            similarity = 1.0 - float(hit["distance"])
-            rrf_scores[key] = rrf_scores.get(key, 0.0) + 1.0 / (_RRF_K + rank)
+        for rank, document in enumerate(documents):
+            metadata = document.metadata
+            key = (
+                metadata.get("chunk_key")
+                or f'{metadata.get("document_id", 0)}:{metadata.get("chunk_index", 0)}'
+            )
+            if key in chunk_map:
+                continue
+            similarity = metadata.get("similarity")
             chunk_map[key] = RetrievedChunk(
                 key=key,
-                content=hit["content"],
-                document_id=int(hit["metadata"].get("document_id", 0)),
-                filename=str(hit["metadata"].get("filename", "")),
-                chunk_index=int(hit["metadata"].get("chunk_index", 0)),
-                similarity=similarity,
+                content=document.page_content,
+                document_id=int(metadata.get("document_id", 0)),
+                filename=str(metadata.get("filename", "")),
+                chunk_index=int(metadata.get("chunk_index", 0)),
+                # Ensemble 不暴露原始 RRF 分；按最终排名折算一个可展示的分数
+                rrf_score=1.0 / (_RRF_K + rank),
+                similarity=float(similarity) if similarity is not None else None,
             )
 
-        # BM25 路：纯向量评估模式跳过，避免无谓的 SQL + 建索引开销
-        if hybrid:
-            bm25_hits = await self._bm25_search(user_id, query, folder_id)
-            for rank, hit in enumerate(bm25_hits):
-                key = _bm25_key(hit)
-                rrf_scores[key] = rrf_scores.get(key, 0.0) + 1.0 / (_RRF_K + rank)
-                if key not in chunk_map:
-                    chunk_map[key] = RetrievedChunk(
-                        key=key,
-                        content=hit["content"],
-                        document_id=hit["document_id"],
-                        filename=hit["filename"],
-                        chunk_index=hit["chunk_index"],
-                    )
-
-        # 按 RRF 分降序
-        ordered = sorted(chunk_map.items(), key=lambda kv: rrf_scores[kv[0]], reverse=True)
-        merged: list[RetrievedChunk] = []
-        for key, _ in ordered:
-            chunk = chunk_map[key]
-            chunk.rrf_score = rrf_scores[key]
-            merged.append(chunk)
-
-        return merged, vector_top1_similarity
-
-    async def _bm25_search(
-        self, user_id: int, query: str, folder_id: int | None
-    ) -> list[dict]:
-        """BM25 路召回：加载 chunk → 建索引 → 打分 → 返回 Top-K。"""
-        chunks = await DocChunkRepo(self.db).list_for_bm25(user_id, folder_id)
-        if not chunks:
-            return []
-
-        from rank_bm25 import BM25Okapi
-
-        corpus = [_tokenize(c["content"]) for c in chunks]
-        bm25 = BM25Okapi(corpus)
-        scores = bm25.get_scores(_tokenize(query))
-
-        # 按分数降序取前 K（分数 <= 0 视为未命中）
-        indexed = [
-            (i, chunks[i], scores[i])
-            for i in range(len(chunks))
-            if scores[i] > 0
-        ]
-        indexed.sort(key=lambda item: item[2], reverse=True)
-        return [
-            {
-                "content": chunk["content"],
-                "document_id": chunk["document_id"],
-                "filename": chunk["filename"],
-                "chunk_index": chunk["chunk_index"],
-            }
-            for _, chunk, _ in indexed[:_BM25_TOP_K]
-        ]
-
-
-def _vector_key(metadata: dict) -> str:
-    """向量路命中的对齐键。"""
-    return f'{metadata.get("document_id")}:{metadata.get("chunk_index")}'
-
-
-def _bm25_key(hit: dict) -> str:
-    """BM25 路命中的对齐键。"""
-    return f'{hit["document_id"]}:{hit["chunk_index"]}'
+        return list(chunk_map.values()), vector_top1_similarity

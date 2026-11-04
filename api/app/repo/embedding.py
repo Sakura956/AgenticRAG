@@ -4,10 +4,14 @@
 当用户尚未配置（缺 base_url / api_key / 模型名）时，降级为确定性的伪向量，
 保证无 key 环境下整条入库管线仍可跑通、Chroma count 仍会增加，方便本地联调验证。
 """
+import asyncio
 import hashlib
 import logging
 import math
+from concurrent.futures import ThreadPoolExecutor
 from typing import Protocol
+
+from langchain_core.embeddings import Embeddings
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +102,50 @@ class DeterministicEmbedder:
             vec[ord(ch) % self._dim] += 0.05
         norm = math.sqrt(sum(x * x for x in vec)) or 1.0
         return [x / norm for x in vec]
+
+
+def _run_async(coro):
+    """在同步上下文中执行协程。
+
+    LangChain 的 ``Embeddings`` 抽象要求同步方法；当调用方本身已在事件循环里时，
+    不能直接 ``asyncio.run``，改到独立线程里跑，避免 ``Cannot run the event loop
+    while another loop is running``。
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
+
+
+class LangChainEmbeddings(Embeddings):
+    """把现有 ``Embedder`` 适配成 LangChain ``Embeddings``。
+
+    不直接用 ``OpenAIEmbeddings`` 的原因：用户级配置解析、火山方舟的
+    multimodal 端点、无 key 时的确定性伪向量，都是本项目的业务规则。
+    这里只做接口适配，保留原有实现。
+    """
+
+    def __init__(self, embedder: Embedder) -> None:
+        self._embedder = embedder
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return _run_async(self._embedder.embed_texts(texts))
+
+    def embed_query(self, text: str) -> list[float]:
+        return _run_async(self._embedder.embed_texts([text]))[0]
+
+    async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
+        return await self._embedder.embed_texts(texts)
+
+    async def aembed_query(self, text: str) -> list[float]:
+        return (await self._embedder.embed_texts([text]))[0]
+
+
+def as_langchain_embeddings(embedder: Embedder) -> LangChainEmbeddings:
+    """Embedder → LangChain Embeddings 的显式转换入口。"""
+    return LangChainEmbeddings(embedder)
 
 
 def build_embedder(

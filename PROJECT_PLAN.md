@@ -7,7 +7,7 @@
 | 层 | 选型 | 说明 |
 | --- | --- | --- |
 | Web 框架 | FastAPI 0.115+ | 异步原生，自带 Swagger |
-| LLM 编排 | LangChain 0.3+ | 文档加载、切分、检索、流式回调 |
+| LLM 编排 | LangChain 1.x + LangGraph | 文档加载、切分、检索、LCEL 链、状态机编排 |
 | 向量库 | Chroma（本地持久化） | 零运维，首版够用；预留替换接口 |
 | 关系库 | MySQL 8 | 用户、文件夹、文档元数据、chunk 文本（doc_chunks）、会话、消息、模型配置、入库哈希 |
 | 数据库迁移 | Alembic | SQLAlchemy 官方迁移工具，autogenerate 从模型 diff 生成增量迁移，后续改字段走 ALTER 版本化迁移 |
@@ -33,7 +33,7 @@
 
 ## 二、系统架构（严格分层）
 
-参照生产级 RAG 项目的分层规则，依赖只能向下流动，LangChain SDK 只允许出现在 repo/ 层。
+参照生产级 RAG 项目的分层规则，依赖只能向下流动。Provider SDK（`langchain-openai` / `openai` / `chromadb` / `sqlalchemy`）只允许出现在 repo/ 层；`langchain-core` / `langgraph` 的编排原语允许出现在 service/ 层。
 
 ```text
 agentic-rag/
@@ -62,7 +62,8 @@ agentic-rag/
 
 硬性约束（写进 Claude Code 的 system prompt）：
 
-- repo/ 层之外禁止 import langchain / chromadb / sqlalchemy。
+- repo/ 层之外禁止 import provider SDK（`openai` / `langchain-openai` / `chromadb` / `sqlalchemy`）。
+- service/ 层可以使用 `langchain-core` / `langgraph` 的编排原语（LCEL、消息类型、StateGraph）。
 - runtime/ 层不得直接 import repo/，只能调 service/。
 - 跨层数据一律用 Pydantic 模型，不传裸 dict。
 
@@ -245,13 +246,13 @@ documents.file_hash 和 doc_index_records.chunk_hash 共同构成两级幂等：
 **关键点**：
 
 - 上传接口只做三件事：校验扩展名、计算 SHA-256、写入 documents（状态 pending），然后 arq.enqueue_job("index_document", doc_id) 立即返回。
-- ARQ 任务中按扩展名分派 loader：
-  - PDF：MinerU（版式还原为 Markdown，表格/公式保留），复杂表格可叠加 pdfplumber 增强。
-  - Word：python-docx 或 Docx2txtLoader。
+- ARQ 任务中按扩展名分派 `BaseLoader` 子类（输出 LangChain `Document`）：
+  - PDF：pypdf 逐页抽文本；扫描件 / 复杂版式后续可替换为 MinerU。
+  - Word：python-docx。
   - Excel：openpyxl，按 sheet 逐 sheet 读取为文本，sheet 名写入 metadata，便于后续按 sheet 检索。
-  - Markdown：UnstructuredMarkdownLoader，保留标题层级到 metadata。
-  - TXT：TextLoader。
-- 切分策略：RecursiveCharacterTextSplitter，chunk_size=800，overlap=120；对 Excel 和 Markdown 按结构做原子块处理，表格行不与散文混合。
+  - Markdown：按标题切结构块，标题写入 metadata。
+  - TXT：整体读入，utf-8 解码。
+- 切分策略：`RecursiveCharacterTextSplitter`，chunk_size=800，overlap=120；中文 separators 覆盖句末标点，尽量不把表格行 / 段落从中间硬断。
 - 每个 chunk 的 metadata 必须包含：user_id、folder_id、document_id、filename、chunk_index。user_id 和 folder_id 是 Chroma where 过滤的依据。
 - 切分后双写：chunk 文本同步写 doc_chunks（含 user_id / folder_id / sheet_name / heading），向量写 Chroma。doc_chunks 是 BM25 与引用溯源的文本源，Chroma 只负责向量检索。
 - 幂等自实现（不引入 LangChain SQLRecordManager）：入库前按 (document_id, chunk_hash) 查 doc_index_records，已存在则跳过 embedding 与 doc_chunks 写入；写入 Chroma 后把 chroma_id 回填 doc_index_records。
@@ -266,8 +267,8 @@ documents.file_hash 和 doc_index_records.chunk_hash 共同构成两级幂等：
 
 **关键点**：
 
-- 从 model_configs 取当前用户的默认配置，用 ChatOpenAI 指向自定义 base_url。
-- 会话记忆：用 LangChain SQLChatMessageHistory 写入 chat_messages 表，读取最近 N 条（建议 10 条）+ 历史摘要。
+- 从 model_configs 取当前用户的默认配置，用 `ChatOpenAI` 指向自定义 base_url。
+- 会话记忆：把 `chat_messages` 行转成 LangChain `HumanMessage` / `AIMessage`，用 `trim_messages` 裁剪最近 N 条（建议 10 条）。落库仍由 `ChatMessageRepo` 负责，因为要保存 `sources` 快照并控制事务。
 - 追问改写：当检测到当前问题是 FOLLOW_UP（如“那这个呢”“再详细说说”）时，先让 LLM 把问题改写成独立问题，再进入后续流程。这一步在纯对话和 RAG 路径中共用。
 - 多租户：所有查询强制 WHERE user_id = ?。
 
@@ -302,7 +303,7 @@ documents.file_hash 和 doc_index_records.chunk_hash 共同构成两级幂等：
 
 - 采用“一次检索、一次 LLM 调用、双路输出”：流开始前先发 status 事件（retrieving → reading N sources），检索完成后立即发 sources 事件（结构化 JSON），然后再开始 token 流。
 - SSE 事件类型固定为：status | sources | token | done | error | heartbeat。每 15 秒发一次 heartbeat，防止代理断开。
-- 使用 StreamingResponse + media_type="text/event-stream"。LangChain 的流式用 astream_events 或 callback handler，不要用同步 stream() 阻塞事件循环。
+- 使用 StreamingResponse + media_type="text/event-stream"。RAG 路径用 LangGraph 的 `graph.astream(stream_mode=["updates","messages"])`：`updates` 发 sources / usage，`messages` 发 token；普通路径用 LCEL 的 `astream`。不要用同步 `stream()` 阻塞事件循环。
 - 前端按 type 渲染：sources 到达时先渲染引用锚点，token 到达时逐字追加，done 时启用引用跳转。
 
 **验收**：curl -N 调用流式接口，能在第一个 token 到达前看到 status 和 sources 事件；答案结束后 done 事件包含 usage 信息（如有）。
@@ -321,7 +322,7 @@ documents.file_hash 和 doc_index_records.chunk_hash 共同构成两级幂等：
   - 每一个 service 方法的首个参数是 user_id。
   - Chroma 查询必须带 user_id 过滤，不允许全库检索。
   - conversations / chat_messages 的查询强制 user_id 条件。
-  - 会话隔离：LangChain thread_id 使用 f"{user_id}:{conversation_id}" 层级格式，便于日志排查。
+  - 会话隔离：仍以 `conversation_id` + `user_id` 查询；LangGraph 节点的 `user_id` / `folder_id` 通过闭包注入，绝不放进提示词或 tool schema。
 
 **验收**：用户 A 上传文档后，用户 B 提问相同问题，B 的 RAG 路径检索不到 A 的任何 chunk；A 删除文档后，A 再次提问不再命中该文档内容。
 
@@ -340,6 +341,22 @@ documents.file_hash 和 doc_index_records.chunk_hash 共同构成两级幂等：
 **验收**：评估脚本一条命令输出指标表格；联网兜底在知识库空文件夹场景下能返回带 web 来源的答案。
 
 **前端交付**：web 来源展示（source_type="web" 标记）。
+
+### 阶段 8：全链路 LangChain 1.x + LangGraph
+
+**交付物**：在不改变 API / SSE / 数据库契约的前提下，把内部实现替换为 LangChain 1.x + LangGraph，并保留旧接口行为。
+
+**关键点**：
+
+- 加载 / 切分：`BaseLoader` 子类输出 `Document`；`RecursiveCharacterTextSplitter` 使用中文 separators。
+- Embedding / 向量库：用适配器包住现有 `Embedder` / `VectorStore`，不直接用 `langchain_chroma.Chroma`（会绕过跨进程段缓存刷新）。
+- 检索：`KnowledgeBaseRetriever` + `BM25Retriever(preprocess_func=_tokenize)` + `EnsembleRetriever(id_key="chunk_key")`。
+- 编排：普通对话走 LCEL；RAG 走 LangGraph 状态机（rewrite → retrieve → web_search / reject → generate）。
+- 流式：`graph.astream(stream_mode=["updates","messages"])`，`updates` 发 sources / usage，`messages` 只转发 `generate` 节点的 token。
+- 记忆：使用 LangChain 消息类型与 `trim_messages`；落库仍由 `ChatMessageRepo` 负责，保存 `sources` 快照。
+- 依赖：`langchain-openai>=1.0` 要求 `openai>=2.45`，原 `openai<2.0` pin 必须同步放宽；`EnsembleRetriever` 在 `langchain-classic`，`BM25Retriever` 在 `langchain-community`。
+
+**验收**：`pytest` 全绿；SSE 事件顺序仍为 `status → sources → token* → done`；同一问题在纯向量 / 混合检索下的评估指标可对比。
 
 ## 六、关键实现要点
 

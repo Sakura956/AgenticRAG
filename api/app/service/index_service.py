@@ -10,10 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.repo.doc_chunk_repo import DocChunkRepo
 from app.repo.doc_index_repo import DocIndexRepo
 from app.repo.document_repo import DocumentRepo
+from app.repo.embedding import as_langchain_embeddings
 from app.repo.file_loader import load_document
 from app.repo.models import DocChunk, DocIndexRecord
 from app.repo.text_splitter import build_chunks
-from app.repo.vector_store import VectorStore
+from app.repo.vector_store import ChromaLangChainVectorStore
 from app.service.embedder_factory import resolve_embedder
 from app.types.document import DocumentStatus
 
@@ -46,8 +47,8 @@ class IndexService:
         await self.db.commit()
 
         try:
-            # 1) 解析
-            blocks = await load_document(doc.storage_path, doc.file_ext)
+            # 1) 解析（LangChain BaseLoader → list[Document]）
+            documents = await load_document(doc.storage_path, doc.file_ext)
 
             # 2) 切分（每个 chunk 附带 user_id / folder_id / document_id / filename / chunk_index）
             base_metadata = {
@@ -56,13 +57,13 @@ class IndexService:
                 "document_id": doc.id,
                 "filename": doc.filename,
             }
-            chunks = build_chunks(blocks, base_metadata)
+            chunks = build_chunks(documents, base_metadata)
 
             # 3) chunk 级幂等：已入库的 chunk 跳过 embedding 与 doc_chunks 写入
             existing = await DocIndexRepo(self.db).existing_hashes(doc.id)
             new_items: list[tuple] = []
             for chunk in chunks:
-                h = _chunk_hash(chunk.text)
+                h = _chunk_hash(chunk.page_content)
                 if h not in existing:
                     new_items.append((chunk, h))
 
@@ -75,16 +76,25 @@ class IndexService:
 
             # 4) embedding + 双写（仅处理新 chunk）
             if new_items:
-                embedder = await resolve_embedder(self.db, doc.user_id)
-                texts = [chunk.text for chunk, _ in new_items]
-                vectors = await embedder.embed_texts(texts)
+                # LangChain Embeddings / VectorStore 抽象贯穿入库管线
+                embeddings = as_langchain_embeddings(
+                    await resolve_embedder(self.db, doc.user_id)
+                )
+                texts = [chunk.page_content for chunk, _ in new_items]
+                vectors = await embeddings.aembed_documents(texts)
 
                 chroma_ids = [f"{doc.id}:{h}" for _, h in new_items]
-                VectorStore().add(
+                ChromaLangChainVectorStore(
+                    user_id=doc.user_id,
+                    folder_id=doc.folder_id,
+                    embedding=embeddings,
+                ).add_texts(
+                    texts,
+                    metadatas=[
+                        self._chroma_metadata(chunk) for chunk, _ in new_items
+                    ],
                     ids=chroma_ids,
                     embeddings=vectors,
-                    documents=texts,
-                    metadatas=[self._chroma_metadata(chunk) for chunk, _ in new_items],
                 )
 
                 # MySQL 双写：doc_chunks（BM25 / 溯源）+ doc_index_records（幂等 + chroma_id 回填）
@@ -94,7 +104,7 @@ class IndexService:
                         user_id=doc.user_id,
                         folder_id=doc.folder_id,
                         chunk_index=chunk.metadata["chunk_index"],
-                        content=chunk.text,
+                        content=chunk.page_content,
                         chunk_hash=h,
                         sheet_name=chunk.metadata.get("sheet_name"),
                         heading=chunk.metadata.get("heading"),

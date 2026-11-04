@@ -20,9 +20,10 @@
 | 后端 | FastAPI、SQLAlchemy 2（async）、Alembic、aiomysql |
 | 异步任务 | Redis + ARQ |
 | 向量库 | Chroma（本地持久化，cosine） |
-| 检索 | Chroma 向量检索 + rank-bm25 + RRF 融合 |
-| 文档解析 | pypdf、python-docx、openpyxl |
-| 模型接入 | OpenAI 兼容接口；火山方舟 multimodal embedding 适配；本地伪向量降级 |
+| LLM 编排 | LangChain 1.x（LCEL、TextSplitter、Retriever、Embeddings）+ LangGraph 1.x 状态机 |
+| 检索 | `KnowledgeBaseRetriever`（Chroma 向量路）+ `BM25Retriever` + `EnsembleRetriever` RRF 融合 |
+| 文档解析 | LangChain `BaseLoader` 子类封装 pypdf、python-docx、openpyxl |
+| 模型接入 | `ChatOpenAI` 指向 OpenAI 兼容接口；火山方舟 multimodal embedding 适配；本地伪向量降级 |
 | 前端 | Vue 3、TypeScript、Vite 5、Pinia、Element Plus、markdown-it、highlight.js |
 | 认证 | JWT + bcrypt |
 
@@ -212,6 +213,9 @@ python scripts/eval_retrieval.py \
 
 ## 文档
 
+- [docs/](docs/)：项目学习文档（推荐从这里开始）
+  - [docs/01-项目架构详解.md](docs/01-项目架构详解.md)：系统全景、技术选型、逐文件说明、数据库设计与关键取舍。
+  - [docs/02-核心功能运行流程.md](docs/02-核心功能运行流程.md)：从注册登录到上传入库、双路检索、SSE 问答、清理与向量重建的完整运行时序。
 - [CLAUDE.md](CLAUDE.md)：面向 AI 助手的项目结构与关键约束。
 - [PROJECT_PLAN.md](PROJECT_PLAN.md)：产品设计与分阶段验收标准。
 - [PITFALLS.md](PITFALLS.md)：Windows / MySQL / Chroma / embedding 踩坑记录。

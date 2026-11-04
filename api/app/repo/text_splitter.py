@@ -1,41 +1,38 @@
-"""文本切分器：把加载出的文本块切成固定长度、带重叠的 chunk。
+"""文本切分器：基于 LangChain ``RecursiveCharacterTextSplitter``。
 
-算法等价于 LangChain 的 RecursiveCharacterTextSplitter（chunk_size=800 / overlap=120），
-这里用纯 Python 自实现，避免为单一能力引入重量级依赖。切分优先在换行处切分，
-尽量不把表格行 / 段落从中间硬断。
+中文场景的关键是自定义 ``separators``：默认的 ``["\\n\\n", "\\n", " ", ""]``
+在中文里几乎没有空格可用，会退化成按字符硬切。这里补上中文标点，
+让切点优先落在句子边界上。
+
+输入 / 输出统一使用 LangChain ``Document``，元数据随 document 向下游传递。
 """
-from dataclasses import dataclass, field
+from langchain_core.documents import Document
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from app.config.settings import get_settings
 
 settings = get_settings()
 
+# 优先段落 → 换行 → 中英文句末标点 → 逗号 → 空格；最后才按字符硬切
+_SEPARATORS = ["\n\n", "\n", "。", "！", "？", "；", "!", "?", ";", "，", ",", " ", ""]
 
-@dataclass
-class Chunk:
-    """一个待入库的切片。"""
-
-    # 切片文本
-    text: str
-    # 完整元数据（含 user_id / folder_id / document_id / filename / chunk_index 等）
-    metadata: dict = field(default_factory=dict)
+# 兼容旧调用方（file_loader 曾返回 LoadedBlock）
+Chunk = Document
 
 
-def _find_cut(text: str, start: int, chunk_size: int) -> int:
-    """在 [start, start+chunk_size] 内就近找换行作为软切点。
-
-    找不到合适换行时回退到 start+chunk_size 硬切。
-    """
-    end = start + chunk_size
-    if end >= len(text):
-        return len(text)
-    # 只回看末尾约 200 字符内的换行，避免切点回退太远导致 chunk 过短
-    lookback = min(200, chunk_size)
-    window = text[end - lookback : end]
-    pos = window.rfind("\n")
-    if pos != -1:
-        return end - lookback + pos + 1  # 切在换行之后，保留整行
-    return end
+def _build_splitter(chunk_size: int, overlap: int) -> RecursiveCharacterTextSplitter:
+    """构造切分器；参数校验与旧实现保持一致。"""
+    if chunk_size <= 0:
+        raise ValueError("chunk_size 必须大于 0")
+    if not 0 <= overlap < chunk_size:
+        raise ValueError("overlap 必须满足 0 <= overlap < chunk_size")
+    return RecursiveCharacterTextSplitter(
+        chunk_size=chunk_size,
+        chunk_overlap=overlap,
+        separators=_SEPARATORS,
+        keep_separator="end",
+        strip_whitespace=True,
+    )
 
 
 def split_text(text: str, chunk_size: int | None = None, overlap: int | None = None) -> list[str]:
@@ -44,46 +41,38 @@ def split_text(text: str, chunk_size: int | None = None, overlap: int | None = N
     chunk_size = settings.CHUNK_SIZE if chunk_size is None else chunk_size
     overlap = settings.CHUNK_OVERLAP if overlap is None else overlap
 
-    if chunk_size <= 0:
-        raise ValueError("chunk_size 必须大于 0")
-    if not 0 <= overlap < chunk_size:
-        raise ValueError("overlap 必须满足 0 <= overlap < chunk_size")
-
     text = text.strip()
     if not text:
         return []
-    if len(text) <= chunk_size:
-        return [text]
-
-    chunks: list[str] = []
-    start = 0
-    n = len(text)
-    while start < n:
-        end = _find_cut(text, start, chunk_size)
-        chunks.append(text[start:end])
-        if end >= n:
-            break
-        # 至少前进 1 个字符：软切点可能提前很多，若直接回退 overlap 会原地打转
-        start = max(end - overlap, start + 1)
-    return chunks
+    return _build_splitter(chunk_size, overlap).split_text(text)
 
 
 def build_chunks(
-    blocks: list,
+    documents: list,
     base_metadata: dict,
     chunk_size: int | None = None,
     overlap: int | None = None,
-) -> list[Chunk]:
-    """把文本块切成 chunk，并按文档级顺序编号 chunk_index。
+) -> list[Document]:
+    """把加载出的 Document 切成 chunk，并按文档级顺序编号 chunk_index。
 
-    :param blocks: LoadedBlock 列表（来自 file_loader）
+    :param documents: ``file_loader`` 返回的 Document 列表（也兼容带 text/metadata 的旧对象）
     :param base_metadata: 所有 chunk 共享的元数据（user_id / folder_id / document_id / filename）
     """
-    chunks: list[Chunk] = []
-    for block in blocks:
-        for text in split_text(block.text, chunk_size, overlap):
-            chunks.append(Chunk(text=text, metadata=dict(base_metadata, **block.metadata)))
-    # 统一按文档内顺序补 chunk_index
+    chunk_size = settings.CHUNK_SIZE if chunk_size is None else chunk_size
+    overlap = settings.CHUNK_OVERLAP if overlap is None else overlap
+    splitter = _build_splitter(chunk_size, overlap)
+
+    chunks: list[Document] = []
+    for document in documents:
+        text = getattr(document, "page_content", None)
+        metadata = getattr(document, "metadata", {})
+        if text is None:  # 兼容旧的 LoadedBlock
+            text = getattr(document, "text", "")
+        for piece in splitter.split_text(text):
+            # 块级 metadata 覆盖基础 metadata（sheet_name / heading / page 等）
+            chunks.append(
+                Document(page_content=piece, metadata={**base_metadata, **metadata})
+            )
     for index, chunk in enumerate(chunks):
         chunk.metadata["chunk_index"] = index
     return chunks
