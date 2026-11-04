@@ -12,9 +12,14 @@ Chroma 的 PersistentLocalHnswSegment 会按进程缓存已加载的 HNSW 索引
 这里在每次操作前检查 chroma.sqlite3 的 mtime，发现变化就重置本进程的段缓存，
 让下一次查询重新从磁盘加载索引；未变化时保持缓存，避免每次查询都重建 HNSW。
 """
+import asyncio
 import logging
 import threading
 from pathlib import Path
+
+from langchain_core.documents import Document
+from langchain_core.embeddings import Embeddings
+from langchain_core.vectorstores import VectorStore as LangChainVectorStore
 
 from app.config.settings import get_settings
 
@@ -228,3 +233,133 @@ class VectorStore:
             logger.warning("重建向量库时删除 collection 失败", exc_info=True)
         # 下次访问时重新 get_or_create；清空 mtime 缓存，避免误用旧段缓存
         _seen_db_mtime_ns = None
+
+
+class ChromaLangChainVectorStore(LangChainVectorStore):
+    """把 ``VectorStore`` 适配成 LangChain ``VectorStore`` 接口。
+
+    为什么不直接用 ``langchain_chroma.Chroma``：
+    1. 它会自建 PersistentClient，绕过 ``_refresh_segments_if_changed``，
+       导致 worker 新写入的向量在本进程检索不到（必须重启 API）；
+    2. 本项目所有查询都强制带 ``user_id`` 过滤，租户上下文需要在实例上绑定。
+
+    因此这里保留现有 Chroma 访问实现，只做接口适配。租户信息通过构造参数
+    绑定，绝不放进可被 LLM 影响的元数据。
+    """
+
+    def __init__(
+        self,
+        store: VectorStore | None = None,
+        user_id: int = 0,
+        folder_id: int | None = None,
+        embedding: Embeddings | None = None,
+    ) -> None:
+        self._store = store or VectorStore()
+        self._user_id = user_id
+        self._folder_id = folder_id
+        self._embedding = embedding
+
+    @classmethod
+    def from_texts(
+        cls,
+        texts: list[str],
+        embedding: Embeddings,
+        metadatas: list[dict] | None = None,
+        *,
+        user_id: int,
+        folder_id: int | None = None,
+        ids: list[str] | None = None,
+        **kwargs,
+    ) -> "ChromaLangChainVectorStore":
+        """LangChain 抽象方法要求；租户必须显式传入。"""
+        instance = cls(embedding=embedding, user_id=user_id, folder_id=folder_id)
+        instance.add_texts(texts, metadatas=metadatas, ids=ids, **kwargs)
+        return instance
+
+    def add_texts(
+        self,
+        texts,
+        metadatas: list[dict] | None = None,
+        *,
+        ids: list[str] | None = None,
+        **kwargs,
+    ) -> list[str]:
+        """写入文本：向量由 embedding 计算，id 缺省时按内容哈希生成。"""
+        text_list = list(texts)
+        embeddings = kwargs.get("embeddings")
+        if embeddings is None:
+            if self._embedding is None:
+                raise ValueError("add_texts 需要 embedding 或显式传入 embeddings")
+            embeddings = self._embedding.embed_documents(text_list)
+
+        if ids is None:
+            import hashlib
+
+            ids = [hashlib.sha256(t.encode("utf-8")).hexdigest() for t in text_list]
+        if metadatas is None:
+            metadatas = [{} for _ in text_list]
+
+        # Chroma metadata 只接受原始类型；folder_id 为空统一记为 0（与入库管线一致）
+        normalized: list[dict] = []
+        for metadata in metadatas:
+            item = dict(metadata)
+            # 租户由实例绑定，覆盖调用方传入的同名字段，杜绝跨租户写入
+            item["user_id"] = self._user_id
+            item["folder_id"] = item.get("folder_id") or self._folder_id or 0
+            normalized.append(item)
+
+        self._store.add(
+            ids=ids,
+            embeddings=embeddings,
+            documents=text_list,
+            metadatas=normalized,
+        )
+        return ids
+
+    def similarity_search(self, query: str, k: int = 4, **kwargs):
+        """LangChain 抽象方法要求；同步路径仅用于非 async 调用方。"""
+        if self._embedding is None:
+            raise ValueError("similarity_search 需要 embedding")
+        return self.similarity_search_by_vector(
+            self._embedding.embed_query(query), k=k, **kwargs
+        )
+
+    def similarity_search_by_vector(self, embedding: list[float], k: int = 4, **kwargs):
+        """按查询向量检索，返回 Document 列表（不暴露分数）。"""
+        return [
+            doc
+            for doc, _ in self.similarity_search_with_relevance_by_vector(
+                embedding, k=k
+            )
+        ]
+
+    def similarity_search_with_relevance_by_vector(
+        self, embedding: list[float], k: int = 4
+    ) -> list[tuple[Document, float]]:
+        """按查询向量检索，返回 ``(Document, 余弦相似度)``，越大越相关。"""
+        hits = self._store.search(
+            user_id=self._user_id,
+            query_embeddings=[embedding],
+            folder_id=self._folder_id,
+            top_k=k,
+        )
+        results: list[tuple[Document, float]] = []
+        for hit in hits:
+            metadata = dict(hit["metadata"])
+            metadata["chunk_key"] = (
+                f'{metadata.get("document_id")}:{metadata.get("chunk_index")}'
+            )
+            similarity = 1.0 - float(hit["distance"])
+            metadata["similarity"] = similarity
+            results.append(
+                (Document(page_content=hit["content"], metadata=metadata), similarity)
+            )
+        return results
+
+    async def asimilarity_search_with_relevance_by_vector(
+        self, embedding: list[float], k: int = 4
+    ) -> list[tuple[Document, float]]:
+        """异步版本：Chroma 查询是同步阻塞调用，放到线程池执行。"""
+        return await asyncio.to_thread(
+            self.similarity_search_with_relevance_by_vector, embedding, k
+        )

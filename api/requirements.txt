@@ -24,8 +24,9 @@ chromadb>=0.5,<0.7
 #    posthog 4+ 改了签名，即使关闭匿名遥测也会在每次向量操作时刷
 #    「capture() takes 1 positional argument but 3 were given」。锁在 3.x。
 posthog>=3.5,<4
-# OpenAI 兼容 embedding 客户端（复用用户配置的 base_url / key）
-openai>=1.40,<2.0
+# OpenAI 兼容 SDK（复用用户配置的 base_url / key）
+# ⚠️ langchain-openai 1.x 要求 openai>=2.45，旧的 <2.0 pin 会让依赖解析失败
+openai>=2.45,<4.0
 # 文档解析：PDF / Word / Excel
 pypdf>=4.3,<5.0
 python-docx>=1.1,<2.0
@@ -33,6 +34,21 @@ openpyxl>=3.1,<4.0
 
 # ---- 阶段 4：RAG 双路召回（BM25 路）----
 rank-bm25>=0.2.2,<0.3
+
+# ---- 阶段 8：LangChain / LangGraph 化 ----
+# 文档加载抽象、RecursiveCharacterTextSplitter、EnsembleRetriever、LCEL
+langchain>=1.0,<2.0
+# OpenAI 兼容 ChatModel（ChatOpenAI），替代直接使用 openai SDK 的对话调用
+langchain-openai>=1.0,<2.0
+# RecursiveCharacterTextSplitter 已拆分为独立包
+langchain-text-splitters>=1.0,<2.0
+# LangChain 1.x 把 EnsembleRetriever 等「经典」组件迁到了 langchain-classic
+langchain-classic>=1.0,<2.0
+# BM25Retriever（中文分词通过 preprocess_func 注入）
+# ⚠️ 该包已进入 sunset 阶段，但 BM25Retriever 目前仍只在这里提供
+langchain-community>=0.4,<1.0
+# Agentic RAG 状态机（检索 → 相关性判断 → 联网兜底 → 生成）
+langgraph>=1.0,<2.0
 
 # ---- 阶段 7：联网搜索兜底（Tavily HTTP 调用）----
 # 直接调 Tavily REST 接口，不引入 tavily-python；httpx 同时是 openai SDK 的传递依赖

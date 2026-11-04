@@ -11,6 +11,7 @@ import logging
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.repo.doc_chunk_repo import DocChunkRepo
+from app.repo.embedding import as_langchain_embeddings
 from app.repo.vector_store import VectorStore
 from app.service.embedder_factory import resolve_embedder
 
@@ -37,13 +38,15 @@ class RebuildService:
             return 0
 
         texts = [c["content"] for c in chunks]
-        embedder = await resolve_embedder(self.db, user_id)
+        embedder = as_langchain_embeddings(
+            await resolve_embedder(self.db, user_id)
+        )
 
         # 1) 先完成全部 embedding（失败时不触碰旧向量）
         vectors: list[list[float]] = []
         for start in range(0, len(texts), _EMBED_BATCH):
             vectors.extend(
-                await embedder.embed_texts(texts[start : start + _EMBED_BATCH])
+                await embedder.aembed_documents(texts[start : start + _EMBED_BATCH])
             )
 
         if len(vectors) != len(texts):

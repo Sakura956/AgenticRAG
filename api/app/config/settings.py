@@ -13,7 +13,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     """全局配置对象。
-
     字段名与 .env 中的变量名一一对应（大小写敏感）。
     """
 
@@ -73,6 +72,9 @@ class Settings(BaseSettings):
     DEFAULT_LLM_BASE_URL: str = "https://api.deepseek.com"
     DEFAULT_LLM_API_KEY: str = ""
     DEFAULT_LLM_MODEL: str = "deepseek-chat"
+    # 流式对话是否请求 token 用量（OpenAI 的 stream_options.include_usage）。
+    # 部分 OpenAI 兼容服务不支持该参数并返回 400，遇到时可设为 false。
+    LLM_STREAM_USAGE: bool = True
     # 默认 Embedding 模型（OpenAI 兼容），当前指向火山方舟 Doubao
     DEFAULT_EMBEDDING_BASE_URL: str = "https://ark.cn-beijing.volces.com/api/v3"
     DEFAULT_EMBEDDING_API_KEY: str = ""
@@ -100,7 +102,7 @@ class Settings(BaseSettings):
             if ext.strip()
         }
 
-
+#lru_cache缓存装饰器：整个应用生命周期只会实例化一次 Settings 对象；
 @lru_cache
 def get_settings() -> Settings:
     """返回单例配置对象（带缓存，避免每次请求重复解析 .env）。"""

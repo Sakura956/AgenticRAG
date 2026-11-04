@@ -33,17 +33,19 @@ def test_split_respects_chunk_size_and_overlap() -> None:
 
 
 def test_split_prefers_newline_boundary() -> None:
-    # 30 字符窗口末尾 200 字符内若有换行，会切在换行之后，避免把整行截断
+    # 换行是切分边界，不能把整行从中间截断。
+    # 注意：RecursiveCharacterTextSplitter 默认 strip_whitespace=True，
+    # 边界换行会被去掉，因此这里按 strip 后的内容断言。
     text = "a" * 25 + "\n" + "b" * 25
     chunks = split_text(text, chunk_size=30, overlap=0)
-    assert chunks[0] == "a" * 25 + "\n"
+    assert chunks[0].strip() == "a" * 25
 
 
 def test_split_zero_overlap_is_not_overridden() -> None:
     # 回归：overlap=0 曾被 `or` 回退成默认重叠，导致切分原地打转
     text = "a" * 25 + "\n" + "b" * 25
     chunks = split_text(text, chunk_size=30, overlap=0)
-    assert chunks == ["a" * 25 + "\n", "b" * 25]
+    assert [c.strip() for c in chunks] == ["a" * 25, "b" * 25]
 
 
 def test_split_rejects_invalid_overlap() -> None:
