@@ -1,5 +1,5 @@
 """ARQ 任务函数：文档解析 → 切分 → embedding → 双写入库。"""
-from app.repo.database import SessionLocal
+from app.repo.db.database import SessionLocal
 from app.service.cleanup_service import CleanupService
 from app.service.index_service import IndexService
 from app.service.rebuild_service import RebuildService

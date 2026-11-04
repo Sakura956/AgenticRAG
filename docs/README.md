@@ -23,14 +23,14 @@
 ### 路径 B：想改检索效果
 
 1. [02-核心功能运行流程.md](02-核心功能运行流程.md) 第 6 章「检索管线」：向量路、BM25 路、RRF、阈值；
-2. [01-项目架构详解.md](01-项目架构详解.md) 中 `repo/text_splitter.py`、`repo/vector_store.py`、`service/retrieval_service.py` 的说明；
+2. [01-项目架构详解.md](01-项目架构详解.md) 中 `repo/ingest/text_splitter.py`、`repo/vector/vector_store.py`、`service/retrieval_service.py` 的说明；
 3. [02-核心功能运行流程.md](02-核心功能运行流程.md) 第 12 章「检索评估」，用 Hit@1 / MRR 做对比实验。
 
 ### 路径 C：想接入新模型 / 新向量库
 
 1. [01-项目架构详解.md](01-项目架构详解.md) 的「分层架构」与「repo 层」；
 2. [02-核心功能运行流程.md](02-核心功能运行流程.md) 第 3 章（模型配置与加密）、第 10 章（embedding 变更与向量重建）；
-3. 关注 `service/embedder_factory.py` 的解析顺序，以及 `chromadb` 只允许出现在 `repo/vector_store.py` 的约束。
+3. 关注 `service/embedder_factory.py` 的解析顺序，以及 `chromadb` 只允许出现在 `repo/vector/vector_store.py` 的约束。
 
 ### 路径 D：想部署 / 排障
 
@@ -85,6 +85,11 @@
 api/app/runtime/        先看路由，知道接口长什么样
 api/app/service/        再看业务编排，知道一次请求做了哪些步骤
 api/app/repo/           最后看数据访问与外部客户端
+  ├── db/               数据库连接与 ORM 模型
+  ├── repositories/     表级仓储（*_repo.py）
+  ├── vector/           Chroma 向量库与混合检索
+  ├── clients/          LLM / Embedding / 联网搜索
+  └── ingest/           文件解析与文本切分
 api/app/worker/         异步任务的入口
 frontend/src/views/     前端页面：Login / Kb / Chat / ModelConfigs
 frontend/src/api/       axios 封装与 SSE 解析

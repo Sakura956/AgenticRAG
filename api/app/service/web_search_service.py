@@ -5,7 +5,7 @@
 """
 import logging
 
-from app.repo.web_search import WebSearchRepo
+from app.repo.clients.web_search import WebSearchRepo
 from app.types.web import WebResult
 
 logger = logging.getLogger(__name__)

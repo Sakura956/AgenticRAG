@@ -7,9 +7,9 @@ from fastapi import HTTPException, status, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.settings import get_settings
-from app.repo.document_repo import DocumentRepo
-from app.repo.folder_repo import FolderRepo
-from app.repo.models import Document
+from app.repo.repositories.document_repo import DocumentRepo
+from app.repo.repositories.folder_repo import FolderRepo
+from app.repo.db.models import Document
 from app.repo.queue import enqueue_cleanup_document, enqueue_index_document
 from app.types.document import DocumentResponse, DocumentStatus
 

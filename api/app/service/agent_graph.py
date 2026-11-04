@@ -16,7 +16,7 @@ from typing import TypedDict
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 
-from app.repo.llm_client import ChatClient, content_to_text, usage_to_dict
+from app.repo.clients.llm_client import ChatClient, content_to_text, usage_to_dict
 from app.service.context_builder import (
     build_kb_sources_and_context,
     build_web_sources_and_context,

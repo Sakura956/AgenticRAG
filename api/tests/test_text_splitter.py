@@ -1,7 +1,7 @@
 """文本切分器单元测试（阶段 2 / 阶段 7 回归）。"""
 from dataclasses import dataclass
 
-from app.repo.text_splitter import build_chunks, split_text
+from app.repo.ingest.text_splitter import build_chunks, split_text
 
 
 @dataclass

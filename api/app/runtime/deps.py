@@ -13,8 +13,8 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 #SQLAlchemy 异步数据库会话类型
 from sqlalchemy.ext.asyncio import AsyncSession
-#来自repo/database.py，生成每个请求独立的数据库会话
-from app.repo.database import get_db
+#来自repo/db/database.py，生成每个请求独立的数据库会话
+from app.repo.db.database import get_db
 from app.service.auth_service import AuthService
 from app.types.auth import UserResponse
 

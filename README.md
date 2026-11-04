@@ -57,7 +57,7 @@ api/app/
 └── worker/    ARQ 任务定义与 WorkerSettings
 ```
 
-约束：`chromadb` 只允许出现在 `repo/vector_store.py`；数据库访问统一走 `repo/*_repo.py`；事务边界由 service 控制；路由层不写业务分支。
+约束：`chromadb` 只允许出现在 `repo/vector/vector_store.py`；数据库访问统一走 `repo/repositories/*_repo.py`；事务边界由 service 控制；路由层不写业务分支。
 
 ## 快速开始
 

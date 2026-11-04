@@ -69,7 +69,13 @@ npm run preview
 ```
 types/     Pydantic 请求/响应模型、跨层枚举（无业务逻辑）
 config/    pydantic-settings，从 api/.env 读取
-repo/      MySQL 仓储、Chroma 访问、ARQ 入队、文件解析/切分、embedding、LLM/联网客户端
+repo/      数据 / 基础设施访问，按职责分子包：
+             db/            数据库连接与 ORM 模型（database.py / models.py）
+             repositories/  表级仓储（*_repo.py）
+             vector/        Chroma 向量库 + 混合检索（vector_store / retriever）
+             clients/       LLM / Embedding / 联网搜索客户端
+             ingest/        文件解析 / 文本切分（file_loader / text_splitter）
+             crypto.py      字段加密；queue.py  ARQ 入队
 service/   业务编排（auth / folder / document / index / retrieval / chat / cleanup /
            rebuild / model_config / web_search）
 runtime/   FastAPI 路由 + 依赖注入（JWT、DB Session）
@@ -78,9 +84,9 @@ worker/    ARQ 任务函数与 WorkerSettings
 
 约束：
 
-- `chromadb` 只允许出现在 `repo/vector_store.py`；其余代码通过 `VectorStore` / `ChromaLangChainVectorStore` 使用。
+- `chromadb` 只允许出现在 `repo/vector/vector_store.py`；其余代码通过 `VectorStore` / `ChromaLangChainVectorStore` 使用。
 - Provider SDK（`openai` / `langchain-openai` / `chromadb` / `sqlalchemy`）只允许出现在 `repo/`；`service/` 可以使用 `langchain-core` / `langgraph` 的编排原语（LCEL、消息类型、StateGraph）。
-- 数据库访问走 `repo/*_repo.py`；service 持有 `AsyncSession` 负责事务边界（commit/rollback）。
+- 数据库访问走 `repo/repositories/*_repo.py`；service 持有 `AsyncSession` 负责事务边界（commit/rollback）。
 - 路由层只做参数绑定和调用 service，不写业务分支。
 
 ## 关键数据流
@@ -109,7 +115,7 @@ SSE 事件契约（`POST /chat/stream`）：`status` → `sources` → `token*` 
 
 ### Chroma 跨进程可见性（重要）
 
-worker 写向量、API 读向量，共用 `api/chroma/`。Chroma 的 HNSW 段会按进程缓存，因此 `_get_collection()` 在每次访问前比较 `chroma.sqlite3` 的 mtime，发现变化就 `LocalSegmentManager.reset_state()`。修改 `repo/vector_store.py` 时不要绕过这一机制，否则新文档要重启 API 才能被检索到。
+worker 写向量、API 读向量，共用 `api/chroma/`。Chroma 的 HNSW 段会按进程缓存，因此 `_get_collection()` 在每次访问前比较 `chroma.sqlite3` 的 mtime，发现变化就 `LocalSegmentManager.reset_state()`。修改 `repo/vector/vector_store.py` 时不要绕过这一机制，否则新文档要重启 API 才能被检索到。
 
 另外 Chroma 的 `where` 顶层只允许一个操作符，多条件必须 `{"$and": [...]}`。
 
