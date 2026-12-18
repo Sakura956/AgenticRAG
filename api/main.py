@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config.settings import get_settings
 #全部路由模块，就是runtime 层（路由层），所有 HTTP 接口定义分散在这 6 个路由文件，main 只负责导入注册
 from app.runtime import (
+    admin_routes,#系统管理后台 `/admin`
     auth_routes,#登录、注册 `/auth`
     chat_routes,#对话接口，包含 SSE 流式问答 `/chat`、`/chat/stream`
     conversation_routes,#会话管理 `/conversations`
@@ -44,6 +45,7 @@ app.include_router(chat_routes.router)
 app.include_router(organization_routes.router)
 app.include_router(organization_routes.invites_router)
 app.include_router(notification_routes.router)
+app.include_router(admin_routes.router)
 
 
 @app.get("/health", tags=["健康检查"], summary="探活接口")

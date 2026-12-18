@@ -195,6 +195,8 @@ async function handleLogin(): Promise<void> {
     // 跳转到来源页，默认模型配置页
     const redirect = (route.query.redirect as string) ?? '/settings/models'
     router.push(redirect)
+  } catch {
+    // 错误提示已由 http 响应拦截器统一弹出，这里吞掉异常避免未处理的 Promise 拒绝
   } finally {
     loading.value = false
   }
@@ -226,6 +228,8 @@ async function handleRegister(): Promise<void> {
     registerForm.org_name = ''
     registerForm.account_type = 'personal'
     activeTab.value = 'login'
+  } catch {
+    // 错误提示已由 http 响应拦截器统一弹出，这里吞掉异常避免未处理的 Promise 拒绝
   } finally {
     loading.value = false
   }

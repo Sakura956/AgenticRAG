@@ -1,9 +1,16 @@
+/** 平台级角色：普通用户 / 系统超级管理员 */
+export type UserRole = 'user' | 'super_admin'
+
 /** 用户信息（后端返回，不含密码等敏感字段） */
 export interface User {
   id: number
   email: string
   /** 用户昵称（缺省为邮箱前缀） */
   nickname: string
+  /** 平台级角色 */
+  role: UserRole
+  /** 最近一次登录成功时间 */
+  last_login_at?: string | null
   created_at: string
 }
 

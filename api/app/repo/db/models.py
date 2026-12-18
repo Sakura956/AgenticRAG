@@ -42,6 +42,12 @@ class User(Base, TimestampMixin):
     """用户表。"""
 
     __tablename__ = "users"
+    __table_args__ = (
+        # 管理后台按平台角色筛选
+        Index("ix_users_role", "role"),
+        # 管理后台按注册时间排序 / 统计近期新增
+        Index("ix_users_created_at", "created_at"),
+    )
 
     # 主键，自增
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -53,6 +59,12 @@ class User(Base, TimestampMixin):
     )
     # 密码哈希（bcrypt）
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    # 平台级角色：user 普通用户 / super_admin 系统超级管理员
+    role: Mapped[str] = mapped_column(
+        String(20), default="user", server_default="user", nullable=False
+    )
+    # 最近一次登录成功时间（存量用户为 NULL）
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # 软删除标记
     is_deleted: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="0", nullable=False

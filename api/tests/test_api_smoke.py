@@ -24,5 +24,8 @@ def test_openapi_contains_core_routes() -> None:
         "/chat",
         "/chat/stream",
         "/model-configs",
+        "/admin/overview",
+        "/admin/users",
+        "/admin/organizations",
     ):
         assert path in paths

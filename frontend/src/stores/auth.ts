@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 
 import { getMe } from '@/api/auth'
 import { listOrganizations } from '@/api/orgs'
+import type { UserRole } from '@/types/auth'
 import type { Organization } from '@/types/organization'
 
 // localStorage 持久化 key
@@ -11,6 +12,7 @@ const EMAIL_KEY = 'email'
 const NICKNAME_KEY = 'nickname'
 const USER_ID_KEY = 'userId'
 const ORG_KEY = 'currentOrgId'
+const ROLE_KEY = 'role'
 
 /**
  * 认证与工作区状态：token / 用户信息 / 组织列表 / 当前工作区（个人或某个组织）。
@@ -20,6 +22,8 @@ export const useAuthStore = defineStore('auth', () => {
   const email = ref<string>(localStorage.getItem(EMAIL_KEY) ?? '')
   const nickname = ref<string>(localStorage.getItem(NICKNAME_KEY) ?? '')
   const userId = ref<number>(Number(localStorage.getItem(USER_ID_KEY) ?? 0))
+  // 平台级角色（仅用于前端展示与路由守卫，真正权限由后端实时查库校验）
+  const role = ref<UserRole>((localStorage.getItem(ROLE_KEY) as UserRole | null) ?? 'user')
   const organizations = ref<Organization[]>([])
   // 当前工作区：null 表示个人空间，数字表示组织 id
   const storedOrgRaw = localStorage.getItem(ORG_KEY)
@@ -31,6 +35,9 @@ export const useAuthStore = defineStore('auth', () => {
 
   /** 是否已登录 */
   const isAuthenticated = computed(() => token.value !== '')
+
+  /** 是否系统超级管理员 */
+  const isAdmin = computed(() => role.value === 'super_admin')
 
   /** 当前组织对象 */
   const currentOrganization = computed<Organization | null>(() => {
@@ -56,6 +63,7 @@ export const useAuthStore = defineStore('auth', () => {
     email.value = ''
     nickname.value = ''
     userId.value = 0
+    role.value = 'user'
     organizations.value = []
     currentOrgId.value = null
     contextLoaded = false
@@ -65,6 +73,7 @@ export const useAuthStore = defineStore('auth', () => {
     localStorage.removeItem(NICKNAME_KEY)
     localStorage.removeItem(USER_ID_KEY)
     localStorage.removeItem(ORG_KEY)
+    localStorage.removeItem(ROLE_KEY)
   }
 
   /** 更新本地昵称缓存（个人信息修改成功后调用） */
@@ -106,9 +115,11 @@ export const useAuthStore = defineStore('auth', () => {
         userId.value = me.id
         email.value = me.email
         nickname.value = me.nickname || me.email.split('@')[0]
+        role.value = me.role ?? 'user'
         localStorage.setItem(USER_ID_KEY, String(me.id))
         localStorage.setItem(EMAIL_KEY, me.email)
         localStorage.setItem(NICKNAME_KEY, nickname.value)
+        localStorage.setItem(ROLE_KEY, role.value)
         contextLoaded = true
       } finally {
         loadingPromise = null
@@ -122,9 +133,11 @@ export const useAuthStore = defineStore('auth', () => {
     email,
     nickname,
     userId,
+    role,
     organizations,
     currentOrgId,
     isAuthenticated,
+    isAdmin,
     currentOrganization,
     isOrgOwner,
     setAuth,
