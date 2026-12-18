@@ -135,12 +135,12 @@ cd api
 source .venv/Scripts/activate
 uvicorn main:app --reload --host 127.0.0.1 --port 8000
 # Swagger: http://localhost:8000/docs
-
+(.\.venv\Scripts\python.exe -m uvicorn main:app --reload --host 127.0.0.1 --port 8000)
 # 终端 2：ARQ worker（必须在 api/ 目录下）
 cd api
 source .venv/Scripts/activate
 arq app.worker.run.WorkerSettings
-
+(.\.venv\Scripts\arq.exe app.worker.run.WorkerSettings)
 # 终端 3：前端
 cd frontend
 npm install

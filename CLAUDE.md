@@ -139,6 +139,23 @@ worker 写向量、API 读向量，共用 `api/chroma/`。Chroma 的 HNSW 段会
 - `src/utils/markdown.ts`：markdown-it + highlight.js，`[n]` 自动转引用锚点。
 - Chat 页的历史消息 `sources` 是 `{ "1": {...} }` 快照，流式期间是 `Source[]`，两者都要兼容。
 
+## Git 提交规范
+
+采用“功能分支开发 + 合并回 `main`”的流程，不要在 `main` 上直接提交：
+
+1. 从最新 `main` 切出功能分支，例如：
+   ```bash
+   git switch main
+   git switch -c feature/xxx
+   ```
+2. 在功能分支上完成开发并提交，提交信息使用 `feat:` / `fix:` / `docs:` / `refactor:` 等前缀。
+3. 切回 `main`，使用 `--no-ff` 合并功能分支，保留分支提交记录：
+   ```bash
+   git switch main
+   git merge --no-ff feature/xxx -m "merge: 合并xxx功能"
+   ```
+4. 合并后保留功能分支，不删除；未明确要求时不要推送到远端。
+
 ## 注意事项
 
 - `api/.env`、`api/chroma/`、`api/storage/`、`frontend/node_modules` 等已在 `.gitignore` 中，不要提交。
