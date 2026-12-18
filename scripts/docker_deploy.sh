@@ -33,10 +33,17 @@ compose() {
 
 cd "${APP_DIR}"
 
-# 0. 同步服务器上的 compose 文件与部署脚本（仅配置，不构建镜像）
-#    服务器首次克隆后无本地修改，--ff-only 保证不会覆盖服务器上的意外改动
-echo "[deploy] 同步最新配置..."
-git pull --ff-only origin main
+# 0. 尝试同步服务器上的 compose 文件与部署脚本（仅配置，不构建镜像）
+#    服务器没有安装 git、目录不是 git 仓库或访问 GitHub 失败时跳过同步，
+#    继续使用服务器上现有的 compose 与脚本，不影响后续镜像部署
+if command -v git >/dev/null 2>&1 && [ -d "${APP_DIR}/.git" ]; then
+  echo "[deploy] 同步最新配置..."
+  if ! git pull --ff-only origin main; then
+    echo "[deploy] 警告: git pull 失败，跳过配置同步，继续使用服务器现有配置"
+  fi
+else
+  echo "[deploy] 服务器未安装 git 或目录不是 git 仓库，跳过配置同步"
+fi
 
 # 读取上一个成功部署的 tag，用于失败回滚（首次部署为空）
 PREV_TAG="$(cat "${TAG_FILE}" 2>/dev/null || true)"
