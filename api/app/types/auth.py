@@ -1,8 +1,16 @@
 """认证相关的请求 / 响应模型。"""
+import enum
 from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, EmailStr, Field, model_validator
+
+
+class UserRole(str, enum.Enum):
+    """平台级角色：普通用户 / 系统超级管理员（与组织内角色无关）。"""
+
+    USER = "user"
+    SUPER_ADMIN = "super_admin"
 
 
 class RegisterRequest(BaseModel):
@@ -76,4 +84,8 @@ class UserResponse(BaseModel):
     id: int
     email: str
     nickname: str = ""
+    # 平台级角色：默认普通用户
+    role: UserRole = UserRole.USER
+    # 最近一次登录成功时间（存量用户可能为空）
+    last_login_at: datetime | None = None
     created_at: datetime

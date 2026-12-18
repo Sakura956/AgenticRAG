@@ -1,4 +1,6 @@
 """用户数据访问层：只负责 users 表的读写，不包含业务规则。"""
+from datetime import datetime
+
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -57,3 +59,11 @@ class UserRepo:
         self.db.add(user)
         await self.db.flush()
         return user
+
+    async def update_last_login(self, user_id: int, at: datetime | None = None) -> None:
+        """更新最近登录成功时间（不修改其他业务字段）。"""
+        user = await self.get_by_id(user_id)
+        if user is None:
+            return
+        user.last_login_at = at or datetime.utcnow()
+        await self.db.flush()

@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.repo.db.database import get_db
 from app.service.auth_service import AuthService
 from app.service.organization_service import OrganizationService
-from app.types.auth import UserResponse
+from app.types.auth import UserResponse, UserRole
 from app.types.scope import KnowledgeScope, WorkspaceContext
 
 # Bearer 鉴权方案；auto_error=False 让我们能自定义 401 文案
@@ -34,6 +34,22 @@ async def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="未提供认证信息"
         )
     return await AuthService(db).get_current_user(credentials.credentials)
+
+
+async def get_current_admin(
+    user: Annotated[UserResponse, Depends(get_current_user)],
+) -> UserResponse:
+    """仅允许系统管理员访问；角色每次请求实时查库，降级后立即失效。"""
+    if user.role != UserRole.SUPER_ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="需要系统管理员权限",
+        )
+    return user
+
+
+# 系统管理员依赖：管理后台路由用 `admin: AdminDep`
+AdminDep = Annotated[UserResponse, Depends(get_current_admin)]
 
 
 async def get_workspace_context(

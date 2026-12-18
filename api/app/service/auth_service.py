@@ -60,17 +60,23 @@ class AuthService:
             id=user.id,
             email=user.email,
             nickname=_display_nickname(user.email, user.nickname),
+            role=user.role,
+            last_login_at=user.last_login_at,
             created_at=user.created_at,
         )
 
     async def login(self, req: LoginRequest) -> TokenResponse:
-        """登录：校验邮箱密码后签发 JWT。"""
+        """登录：校验邮箱密码后签发 JWT，并记录最近登录时间。"""
         user = await self.user_repo.get_by_email(req.email)
         if user is None or not verify_password(req.password, user.password_hash):
             # 统一错误信息，避免暴露「邮箱是否存在」的枚举线索
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED, detail="邮箱或密码错误"
             )
+
+        # 登录成功才更新最近登录时间，失败登录不记录
+        await self.user_repo.update_last_login(user.id)
+        await self.db.commit()
 
         token = create_access_token(user.id)
         return TokenResponse(access_token=token, token_type="bearer")
@@ -92,6 +98,8 @@ class AuthService:
             id=user.id,
             email=user.email,
             nickname=_display_nickname(user.email, user.nickname),
+            role=user.role,
+            last_login_at=user.last_login_at,
             created_at=user.created_at,
         )
 
@@ -113,5 +121,7 @@ class AuthService:
             id=user.id,
             email=user.email,
             nickname=_display_nickname(user.email, user.nickname),
+            role=user.role,
+            last_login_at=user.last_login_at,
             created_at=user.created_at,
         )

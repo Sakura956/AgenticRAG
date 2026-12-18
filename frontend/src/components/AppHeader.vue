@@ -6,6 +6,10 @@
       <router-link class="nav-link" :to="{ name: 'chat' }">对话</router-link>
       <router-link class="nav-link" :to="{ name: 'model-configs' }">模型配置</router-link>
       <router-link class="nav-link" :to="{ name: 'organizations' }">组织</router-link>
+      <!-- 系统管理后台入口：仅系统管理员可见（真正权限由后端校验） -->
+      <router-link v-if="auth.isAdmin" class="nav-link" :to="{ name: 'admin-overview' }">
+        管理后台
+      </router-link>
     </nav>
     <div class="header-right">
       <!-- 工作区切换：个人空间 / 已加入的组织 -->
