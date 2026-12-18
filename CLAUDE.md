@@ -143,6 +143,10 @@ worker 写向量、API 读向量，共用 `api/chroma/`。Chroma 的 HNSW 段会
 
 采用“功能分支开发 + 合并回 `main`”的流程，不要在 `main` 上直接提交：
 
+**重要前提：用户未明确说“提交”之前，只修改工作区文件，不要执行 `git commit`、`git merge` 或 `git push`，也不要自行决定提交时机。**
+
+用户明确要求提交后，再按以下步骤执行：
+
 1. 从最新 `main` 切出功能分支，例如：
    ```bash
    git switch main
