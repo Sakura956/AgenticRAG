@@ -1,0 +1,10 @@
+# 构建上下文排除项：依赖目录、构建产物、本地环境变量与编译缓存都不进构建上下文
+node_modules/
+dist/
+.env
+.env.*
+*.tsbuildinfo
+
+# 本地 tsc 生成的 js/d.ts（源码只有 vite.config.ts），避免本地构建时误用旧配置
+vite.config.js
+vite.config.d.ts
