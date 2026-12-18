@@ -35,6 +35,11 @@ jobs:
 
       - name: 安装依赖并运行 pytest
         working-directory: api
+        env:
+          # CI 环境没有 api/.env，提供测试专用的占位密钥，避免加密模块初始化失败
+          # （仅用于单元测试，不是生产密钥）
+          FERNET_KEY: s1n97bLRJiUSwX0tWpKZr1hh_wpQCWx6Gp-Cj7PqplI=
+          JWT_SECRET: ci-test-jwt-secret
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r requirements-dev.txt

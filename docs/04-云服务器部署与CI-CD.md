@@ -124,6 +124,16 @@ cd /opt/agent-rag
 git checkout main
 ```
 
+> 如果服务器未安装 git 或无法访问 GitHub（例如境内服务器直连 github.com 超时），可以跳过 `git clone`，只需在本地把部署所需文件通过 `scp` 上传到服务器：
+>
+> ```bash
+> ssh deploy@<服务器IP> "mkdir -p /opt/agent-rag/scripts"
+> scp docker-compose.prod.yml deploy@<服务器IP>:/opt/agent-rag/
+> scp scripts/docker_deploy.sh deploy@<服务器IP>:/opt/agent-rag/scripts/
+> ```
+>
+> `scripts/docker_deploy.sh` 会在检测不到 git 或 `git pull` 失败时自动跳过配置同步，继续使用服务器上现有的 compose 与脚本部署镜像。
+
 ### 3.2 编写服务器环境变量 `/opt/agent-rag/.env`
 
 这个文件是 **docker compose 的变量来源**（不是原来的 `api/.env`），权限设为 600，绝不提交到 Git。
@@ -286,7 +296,7 @@ chown -R deploy:deploy /home/deploy/.ssh
 
 `scripts/docker_deploy.sh <image-tag> [web-port]` 的步骤：
 
-1. `git pull --ff-only origin main`：同步服务器上的 compose 与脚本；
+1. 若服务器有 git 仓库则执行 `git pull --ff-only origin main` 同步 compose 与脚本；未安装 git、不是 git 仓库或拉取失败时跳过此步，沿用服务器现有配置；
 2. `docker compose pull api worker web`：拉取新镜像，失败直接退出，不影响旧容器；
 3. `docker compose up -d mysql redis --wait`：确保基线服务健康；
 4. `docker compose run --rm --no-deps api alembic upgrade head`：用新镜像执行数据库迁移；
