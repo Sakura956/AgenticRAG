@@ -216,6 +216,7 @@ python scripts/eval_retrieval.py \
 - [docs/](docs/)：项目学习文档（推荐从这里开始）
   - [docs/01-项目架构详解.md](docs/01-项目架构详解.md)：系统全景、技术选型、逐文件说明、数据库设计与关键取舍。
   - [docs/02-核心功能运行流程.md](docs/02-核心功能运行流程.md)：从注册登录到上传入库、双路检索、SSE 问答、清理与向量重建的完整运行时序。
+  - [docs/04-云服务器部署与CI-CD.md](docs/04-云服务器部署与CI-CD.md)：Docker 镜像与生产编排、云服务器部署、GitHub Actions CI/CD、内存调优与运维排障。
 - [CLAUDE.md](CLAUDE.md)：面向 AI 助手的项目结构与关键约束。
 - [PROJECT_PLAN.md](PROJECT_PLAN.md)：产品设计与分阶段验收标准。
 - [PITFALLS.md](PITFALLS.md)：Windows / MySQL / Chroma / embedding 踩坑记录。

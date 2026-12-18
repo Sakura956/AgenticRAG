@@ -1,0 +1,157 @@
+# 生产部署编排（单机 Docker Compose，适配 2vCPU 2GiB 经济型 e 云服务器）
+#
+# 与本地开发用的 docker-compose.yml 的区别：
+#   1. 增加 api / worker / web 三个应用容器，镜像由 CI 构建并推送到镜像仓库；
+#   2. MySQL / Redis 不向宿主机暴露端口，只在容器网络内可访问；
+#   3. 所有数据落 named volume（mysql_data / redis_data / api_storage / api_chroma）；
+#   4. 针对 2GiB 内存限制 MySQL / Redis / 容器内存上限，并统一限制日志体积。
+#
+# 使用方式（服务器上，工作目录为仓库根目录，.env 与本文件同级）：
+#   docker compose -f docker-compose.prod.yml pull
+#   docker compose -f docker-compose.prod.yml up -d
+# 常规发布请直接执行 scripts/docker_deploy.sh <image-tag>
+
+# 固定 compose 项目名，保证数据卷名称可预测（agentic-rag_mysql_data 等），便于备份
+name: agentic-rag
+
+# 后端两个服务共用的环境变量：api 与 worker 必须看到同一套配置
+x-backend-env: &backend-env
+  # 容器内通过 compose 服务名 mysql / redis 访问依赖
+  DATABASE_URL: mysql+aiomysql://root:${MYSQL_ROOT_PASSWORD:?请在 .env 中设置 MYSQL_ROOT_PASSWORD}@mysql:3306/rag
+  REDIS_URL: redis://redis:6379
+  JWT_SECRET: ${JWT_SECRET:?请在 .env 中设置 JWT_SECRET}
+  FERNET_KEY: ${FERNET_KEY:?请在 .env 中设置 FERNET_KEY}
+  # 同源访问经 web 容器反代，一般无需跨域；如需直连后端域名再填实际来源
+  CORS_ORIGINS: ${CORS_ORIGINS:-}
+  # 2GiB 机器默认把单文件上传上限降到 20MB，减少文档解析时的内存峰值
+  # 调整后需同步修改 frontend/nginx.conf 的 client_max_body_size
+  MAX_UPLOAD_SIZE: ${MAX_UPLOAD_SIZE:-20971520}
+  # 系统默认模型配置（用户未在页面配置时兜底）
+  DEFAULT_LLM_BASE_URL: ${DEFAULT_LLM_BASE_URL:-https://api.deepseek.com}
+  DEFAULT_LLM_API_KEY: ${DEFAULT_LLM_API_KEY:-}
+  DEFAULT_LLM_MODEL: ${DEFAULT_LLM_MODEL:-deepseek-chat}
+  LLM_STREAM_USAGE: ${LLM_STREAM_USAGE:-true}
+  DEFAULT_EMBEDDING_BASE_URL: ${DEFAULT_EMBEDDING_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}
+  DEFAULT_EMBEDDING_API_KEY: ${DEFAULT_EMBEDDING_API_KEY:-}
+  DEFAULT_EMBEDDING_MODEL: ${DEFAULT_EMBEDDING_MODEL:-doubao-embedding-vision-251215}
+  # 联网搜索兜底，留空即关闭
+  TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+
+# 统一日志滚动策略，避免长期运行把 40GiB 系统盘写满
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  # ---------- MySQL 8：元数据存储 ----------
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请在 .env 中设置 MYSQL_ROOT_PASSWORD}
+      # 首次初始化数据卷时自动创建数据库（Alembic 只建表不建库）
+      MYSQL_DATABASE: rag
+    # 针对 2GiB 内存的 MySQL 调优；aiomysql 不支持 caching_sha2_password，保持 native 插件
+    command:
+      - --default-authentication-plugin=mysql_native_password
+      - --innodb-buffer-pool-size=128M
+      - --max-connections=30
+      - --performance-schema=OFF
+      - --mysqlx=OFF
+      - --innodb-log-buffer-size=8M
+      - --tmp-table-size=16M
+      - --max-heap-table-size=16M
+    volumes:
+      # MySQL 数据目录持久化
+      - mysql_data:/var/lib/mysql
+    # 不映射宿主机端口，只在 compose 网络内暴露 3306
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    mem_limit: 512m
+    logging: *default-logging
+
+  # ---------- Redis 7：ARQ 异步任务队列 ----------
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # 限制内存占用；noeviction 避免误淘汰队列里的任务数据
+    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    mem_limit: 96m
+    logging: *default-logging
+
+  # ---------- FastAPI 接口服务 ----------
+  api:
+    image: ${REGISTRY:-ghcr.io/sakura956}/agentic-rag-api:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment: *backend-env
+    # Chroma 本地目录模式不支持多进程并发写，固定单 worker 进程
+    command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+    volumes:
+      # 上传文件与向量库挂载数据卷，重建容器不丢数据；api 与 worker 共享同一份
+      - api_storage:/app/storage
+      - api_chroma:/app/chroma
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      # slim 镜像无 curl，用 Python 标准库探活 /health
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    mem_limit: 640m
+    logging: *default-logging
+
+  # ---------- ARQ worker：文档解析 / 入库 / 清理 / 向量重建 ----------
+  worker:
+    image: ${REGISTRY:-ghcr.io/sakura956}/agentic-rag-api:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment: *backend-env
+    # 与 api 共用镜像，仅覆盖启动命令；只运行 1 个实例
+    command: ["arq", "app.worker.run.WorkerSettings"]
+    volumes:
+      - api_storage:/app/storage
+      - api_chroma:/app/chroma
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    mem_limit: 768m
+    logging: *default-logging
+
+  # ---------- Nginx：托管前端静态文件并反代 /api/ 到 api 容器 ----------
+  web:
+    image: ${REGISTRY:-ghcr.io/sakura956}/agentic-rag-web:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    # 仅暴露 Web 入口；后续配置 HTTPS 时可增加 "443:443" 并挂载证书
+    ports:
+      - "80:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    mem_limit: 64m
+    logging: *default-logging
+
+volumes:
+  # 命名卷由 Docker 管理，实际路径在 /var/lib/docker/volumes/agentic-rag_* 下
+  mysql_data:
+  redis_data:
+  api_storage:
+  api_chroma:

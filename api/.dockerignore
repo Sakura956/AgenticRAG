@@ -1,0 +1,11 @@
+# 构建上下文排除项：本地虚拟环境、密钥、运行数据和测试文件都不进镜像
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+chroma/
+storage/
+dump.rdb
+*.rdb
+tests/
