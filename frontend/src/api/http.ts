@@ -61,6 +61,14 @@ http.interceptors.response.use(
   (error: unknown) => {
     const auth = useAuthStore()
     if (axios.isAxiosError(error) && error.response?.status === 401) {
+      // 登录接口的 401 表示邮箱或密码错误，直接提示后端返回的具体原因；
+      // 不能走下方「登录失效」逻辑，否则未持有 token 时错误会被静默吞掉
+      if (error.config?.url?.includes('/auth/login')) {
+        if (!error.config?.silent) {
+          ElMessage.error(extractErrorMessage(error))
+        }
+        return Promise.reject(error)
+      }
       // 只有原本还持有 token 时才提示登录失效；主动退出后残留请求的 401 不弹窗
       const hadToken = Boolean(auth.token)
       auth.logout()
