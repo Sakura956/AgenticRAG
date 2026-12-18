@@ -1,9 +1,8 @@
-"""文档路由：上传 / 列表 / 查询。"""
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
+"""文档路由：上传 / 列表 / 查询（支持 X-Org-Id 切换个人 / 组织工作区）。"""
+from fastapi import APIRouter, File, Form, Query, UploadFile, status
 
-from app.runtime.deps import DBSession, get_current_user
+from app.runtime.deps import DBSession, WorkspaceDep
 from app.service.document_service import DocumentService
-from app.types.auth import UserResponse
 from app.types.document import DocumentResponse
 
 router = APIRouter(prefix="/documents", tags=["知识库文档"])
@@ -17,32 +16,42 @@ router = APIRouter(prefix="/documents", tags=["知识库文档"])
 )
 async def upload_document(
     db: DBSession,
+    workspace: WorkspaceDep,
     file: UploadFile = File(...),
     folder_id: int | None = Form(default=None, description="目标文件夹 id，空表示根目录"),
-    user: UserResponse = Depends(get_current_user),
 ) -> DocumentResponse:
-    """上传文档：落盘、建记录后投递异步入库任务，立即返回文档 id。"""
-    return await DocumentService(db).upload(user.id, file, folder_id)
+    """上传文档到当前工作区，落盘、建记录后投递异步入库任务。"""
+    return await DocumentService(db).upload(
+        workspace.user_id,
+        file,
+        folder_id,
+        org_id=workspace.org_id,
+        role=workspace.role,
+    )
 
 
 @router.get("", response_model=list[DocumentResponse], summary="文档列表")
 async def list_documents(
     db: DBSession,
-    user: UserResponse = Depends(get_current_user),
+    workspace: WorkspaceDep,
     folder_id: int | None = Query(default=None, description="按文件夹过滤，空表示全部"),
 ) -> list[DocumentResponse]:
-    """列出当前用户的文档（可选按文件夹过滤）。"""
-    return await DocumentService(db).list(user.id, folder_id)
+    """列出当前工作区的文档（可选按文件夹过滤）。"""
+    return await DocumentService(db).list(
+        workspace.user_id, folder_id, org_id=workspace.org_id
+    )
 
 
 @router.get("/{document_id}", response_model=DocumentResponse, summary="查询文档")
 async def get_document(
     document_id: int,
     db: DBSession,
-    user: UserResponse = Depends(get_current_user),
+    workspace: WorkspaceDep,
 ) -> DocumentResponse:
-    """查询单条文档（校验归属）。"""
-    return await DocumentService(db).get(user.id, document_id)
+    """查询单条文档（校验当前工作区归属）。"""
+    return await DocumentService(db).get(
+        workspace.user_id, document_id, org_id=workspace.org_id
+    )
 
 
 @router.delete(
@@ -53,7 +62,12 @@ async def get_document(
 async def delete_document(
     document_id: int,
     db: DBSession,
-    user: UserResponse = Depends(get_current_user),
+    workspace: WorkspaceDep,
 ) -> None:
     """软删文档并投递后台任务清理其向量与切片。"""
-    await DocumentService(db).delete(user.id, document_id)
+    await DocumentService(db).delete(
+        workspace.user_id,
+        document_id,
+        org_id=workspace.org_id,
+        role=workspace.role,
+    )

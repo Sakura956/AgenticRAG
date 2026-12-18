@@ -122,16 +122,34 @@ class VectorStore:
         """返回集合中向量条数（用于验收 Chroma count 是否增加）。"""
         return self._get_collection().count()
 
+    @staticmethod
+    def _scope_where(user_id: int, org_id: int | None) -> dict:
+        """构造范围过滤条件。
+
+        个人范围：`user_id = 当前用户 AND org_id = 0`（历史向量回填后个人为 0）；
+        组织范围：`org_id = 组织 id`（不再限制上传者）。
+        """
+        if org_id is None:
+            return {
+                "$and": [
+                    {"user_id": {"$eq": user_id}},
+                    {"org_id": {"$eq": 0}},
+                ]
+            }
+        return {"org_id": {"$eq": org_id}}
+
     def search(
         self,
         user_id: int,
         query_embeddings: list[list[float]],
         folder_id: int | None = None,
         top_k: int = 20,
+        org_id: int | None = None,
     ) -> list[dict]:
-        """向量相似度检索（阶段 4 双路召回的向量路）。
+        """向量相似度检索（双路召回的向量路）。
 
-        强制按 user_id 过滤，杜绝跨租户泄露；folder_id 可选，用于把检索限定在某个文件夹内。
+        强制按范围过滤（个人按 user_id + org_id=0，组织按 org_id），杜绝跨租户泄露；
+        folder_id 可选，用于把检索限定在某个文件夹内。
         返回按相似度从高到低排列的命中列表，每条含 chroma_id / distance / content / metadata。
 
         距离口径：collection 使用 cosine space，返回的 distance = 1 - 余弦相似度，越小越相关。
@@ -140,10 +158,13 @@ class VectorStore:
         if collection.count() == 0:
             return []
 
-        # Chroma where 过滤条件：user_id 必填，folder_id 可选。
+        # Chroma where 过滤条件：范围条件必填，folder_id 可选。
         # 注意：Chroma 的 where 顶层只允许一个操作符，多个字段必须用 $and 组合，
         # 否则会抛 ValueError: Expected where to have exactly one operator。
-        conditions: list[dict] = [{"user_id": {"$eq": user_id}}]
+        scope_where = self._scope_where(user_id, org_id)
+        conditions: list[dict] = (
+            list(scope_where["$and"]) if "$and" in scope_where else [scope_where]
+        )
         if folder_id is not None:
             conditions.append({"folder_id": {"$eq": folder_id}})
         where: dict = (
@@ -180,14 +201,16 @@ class VectorStore:
         if ids:
             self._get_collection().delete(ids=ids)
 
-    def prepare_for_rebuild(self, user_id: int, new_dim: int) -> None:
-        """清空某用户旧向量，为写入新维度向量做准备（embedding 变更后重建）。
+    def prepare_for_rebuild(
+        self, user_id: int, new_dim: int, org_id: int | None = None
+    ) -> None:
+        """清空某范围旧向量，为写入新维度向量做准备（embedding 变更后重建）。
 
         Chroma 的向量维度固定在 collection 上，即使删除全部记录、集合变空，
         下次写入仍会沿用旧维度。因此维度变化时只能丢弃整个 collection：
-        - 维度未变：只删该用户向量，其他租户不受影响；
-        - 维度变化且该用户独占整个 collection：整库重建；
-        - 维度变化且还有其他租户数据：无法只重建单个用户，抛错交由上层记录。
+        - 维度未变：只删该范围向量，其他租户不受影响；
+        - 维度变化且该范围独占整个 collection：整库重建；
+        - 维度变化且还有其他数据：无法只重建单个范围，抛错交由上层记录。
         """
         with _lock:
             collection = self._get_collection()
@@ -198,10 +221,9 @@ class VectorStore:
                 self._reset_collection_locked(_get_client())
                 return
 
-            user_count = len(
-                collection.get(
-                    where={"user_id": {"$eq": user_id}}, include=[]
-                ).get("ids", [])
+            scope_where = self._scope_where(user_id, org_id)
+            scope_count = len(
+                collection.get(where=scope_where, include=[]).get("ids", [])
             )
             embeddings = collection.get(
                 limit=1, include=["embeddings"]
@@ -213,16 +235,60 @@ class VectorStore:
             )
 
             if existing_dim is not None and existing_dim != new_dim:
-                if user_count == total:
+                if scope_count == total:
                     self._reset_collection_locked(_get_client())
                     return
                 raise RuntimeError(
                     f"新 embedding 维度 {new_dim} 与现有向量维度 {existing_dim} 不一致，"
-                    "且向量库中还有其他用户的数据，无法只重建当前用户；"
+                    "且向量库中还有其他范围的数据，无法只重建当前范围；"
                     "请清空 api/chroma 后对所有知识库重新入库"
                 )
 
-            collection.delete(where={"user_id": {"$eq": user_id}})
+            collection.delete(where=scope_where)
+
+    def backfill_missing_org_id(self) -> int:
+        """一次性回填存量向量的 org_id=0（只改 metadata，不重新 embedding）。
+
+        历史版本写入的向量没有 org_id 字段，新检索按 `org_id=0` 过滤会命中不到，
+        因此升级后需要执行本方法把个人向量统一补上 org_id=0。幂等可重复执行。
+        """
+        with _lock:
+            collection = self._get_collection()
+            total = collection.count()
+            if total == 0:
+                return 0
+
+            to_update_ids: list[str] = []
+            to_update_metas: list[dict] = []
+            batch_size = 500
+            offset = 0
+            while offset < total:
+                data = collection.get(
+                    limit=batch_size,
+                    offset=offset,
+                    include=["metadatas"],
+                )
+                ids = data.get("ids") or []
+                metas = data.get("metadatas") or []
+                if not ids:
+                    break
+                for chroma_id, meta in zip(ids, metas):
+                    current = dict(meta or {})
+                    if "org_id" not in current:
+                        current["org_id"] = 0
+                        to_update_ids.append(chroma_id)
+                        to_update_metas.append(current)
+                offset += batch_size
+
+            updated = 0
+            for start in range(0, len(to_update_ids), batch_size):
+                end = start + batch_size
+                collection.update(
+                    ids=to_update_ids[start:end],
+                    metadatas=to_update_metas[start:end],
+                )
+                updated += len(to_update_ids[start:end])
+            return updated
 
     def _reset_collection_locked(self, client) -> None:
         """删除整个 collection（调用方需已持有 _lock）。"""
@@ -253,11 +319,14 @@ class ChromaLangChainVectorStore(LangChainVectorStore):
         user_id: int = 0,
         folder_id: int | None = None,
         embedding: Embeddings | None = None,
+        org_id: int | None = None,
     ) -> None:
         self._store = store or VectorStore()
         self._user_id = user_id
         self._folder_id = folder_id
         self._embedding = embedding
+        # 组织范围：None 表示个人空间
+        self._org_id = org_id
 
     @classmethod
     def from_texts(
@@ -268,11 +337,17 @@ class ChromaLangChainVectorStore(LangChainVectorStore):
         *,
         user_id: int,
         folder_id: int | None = None,
+        org_id: int | None = None,
         ids: list[str] | None = None,
         **kwargs,
     ) -> "ChromaLangChainVectorStore":
         """LangChain 抽象方法要求；租户必须显式传入。"""
-        instance = cls(embedding=embedding, user_id=user_id, folder_id=folder_id)
+        instance = cls(
+            embedding=embedding,
+            user_id=user_id,
+            folder_id=folder_id,
+            org_id=org_id,
+        )
         instance.add_texts(texts, metadatas=metadatas, ids=ids, **kwargs)
         return instance
 
@@ -305,6 +380,8 @@ class ChromaLangChainVectorStore(LangChainVectorStore):
             item = dict(metadata)
             # 租户由实例绑定，覆盖调用方传入的同名字段，杜绝跨租户写入
             item["user_id"] = self._user_id
+            # 个人向量固定写 0，组织向量写真实 org_id
+            item["org_id"] = self._org_id or 0
             item["folder_id"] = item.get("folder_id") or self._folder_id or 0
             normalized.append(item)
 
@@ -337,12 +414,16 @@ class ChromaLangChainVectorStore(LangChainVectorStore):
         self, embedding: list[float], k: int = 4
     ) -> list[tuple[Document, float]]:
         """按查询向量检索，返回 ``(Document, 余弦相似度)``，越大越相关。"""
-        hits = self._store.search(
-            user_id=self._user_id,
-            query_embeddings=[embedding],
-            folder_id=self._folder_id,
-            top_k=k,
-        )
+        search_kwargs: dict = {
+            "user_id": self._user_id,
+            "query_embeddings": [embedding],
+            "folder_id": self._folder_id,
+            "top_k": k,
+        }
+        # 个人范围保持旧调用签名兼容（org_id 仅在组织范围显式传入）
+        if self._org_id is not None:
+            search_kwargs["org_id"] = self._org_id
+        hits = self._store.search(**search_kwargs)
         results: list[tuple[Document, float]] = []
         for hit in hits:
             metadata = dict(hit["metadata"])

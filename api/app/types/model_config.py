@@ -51,6 +51,8 @@ class ModelConfigResponse(BaseModel):
     """模型配置响应体（api_key 脱敏）。"""
 
     id: int
+    # 归属组织 id：None 表示个人模型配置
+    org_id: int | None = None
     label: str
     base_url: str
     api_key_masked: str

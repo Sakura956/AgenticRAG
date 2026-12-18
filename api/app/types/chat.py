@@ -29,6 +29,12 @@ class ChatRequest(BaseModel):
         default=False, description="知识库低相关时是否允许联网搜索兜底"
     )
     folder_id: int | None = Field(default=None, description="限定检索的文件夹 id，空表示全知识库")
+    kb_scope: Literal["personal", "org", "both"] = Field(
+        default="personal", description="知识库检索范围：个人 / 组织 / 个人+组织"
+    )
+    org_id: int | None = Field(
+        default=None, description="组织 id；kb_scope 为 org 或 both 时必填"
+    )
 
 
 class Source(BaseModel):
@@ -46,6 +52,10 @@ class Source(BaseModel):
     excerpt: str = Field(..., description="chunk / 网页摘要（截断）")
     score: float | None = Field(default=None, description="相关度分（可选）")
     url: str | None = Field(default=None, description="网页链接（仅联网来源）")
+    scope: Literal["personal", "org"] = Field(
+        default="personal", description="来源范围：个人知识库 / 组织知识库"
+    )
+    org_id: int | None = Field(default=None, description="来源所属组织 id（个人来源为空）")
 
 
 class ChatResponse(BaseModel):

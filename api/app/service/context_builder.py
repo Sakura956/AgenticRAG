@@ -26,6 +26,8 @@ def build_kb_sources_and_context(hits) -> tuple[list[Source], str]:
                 chunk_index=hit.chunk_index,
                 excerpt=excerpt,
                 score=round(hit.rrf_score, 6) if hit.rrf_score else None,
+                scope=getattr(hit, "scope", "personal"),
+                org_id=getattr(hit, "org_id", None),
             )
         )
         lines.append(f"[{i}] ({hit.filename} #{hit.chunk_index}) {excerpt}")
@@ -66,6 +68,8 @@ def source_snapshot(sources: list[Source]) -> dict:
             "chunk_index": s.chunk_index,
             "excerpt": s.excerpt,
             "url": s.url,
+            "scope": s.scope,
+            "org_id": s.org_id,
         }
         for s in sources
     }

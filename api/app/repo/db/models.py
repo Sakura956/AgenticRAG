@@ -47,6 +47,10 @@ class User(Base, TimestampMixin):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     # 登录邮箱（全局唯一）
     email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    # 用户昵称（用于组织成员 / 文档上传者展示，缺省取邮箱前缀）
+    nickname: Mapped[str] = mapped_column(
+        String(50), default="", server_default="", nullable=False
+    )
     # 密码哈希（bcrypt）
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     # 软删除标记
@@ -55,15 +59,129 @@ class User(Base, TimestampMixin):
     )
 
 
+class Organization(Base, TimestampMixin):
+    """组织表：一个组织即一个团队租户。"""
+
+    __tablename__ = "organizations"
+
+    # 主键，自增
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # 组织名称（不要求全局唯一）
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    # 租户管理员（创建者）user_id
+    owner_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    # 软删除标记（解散组织）
+    is_deleted: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
+    )
+
+
+class OrganizationMember(Base, TimestampMixin):
+    """组织成员表：记录用户在组织中的角色与状态。"""
+
+    __tablename__ = "organization_members"
+    __table_args__ = (
+        # 同一用户在一个组织只有一条成员记录
+        Index("uq_org_members_org_user", "org_id", "user_id", unique=True),
+        # 登录后查询「我加入了哪些组织」
+        Index("ix_org_members_user_status", "user_id", "status"),
+    )
+
+    # 主键，自增
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # 所属组织 id
+    org_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    # 成员用户 id
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    # 角色：owner / member
+    role: Mapped[str] = mapped_column(String(20), default="member", nullable=False)
+    # 状态：active / removed
+    status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
+    # 加入时间
+    joined_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), nullable=False
+    )
+
+
+class OrganizationInvite(Base, TimestampMixin):
+    """组织邀请表：只面向已注册用户的站内邀请（无 token / 无邮件）。"""
+
+    __tablename__ = "organization_invites"
+    __table_args__ = (
+        # 按组织查邀请列表
+        Index("ix_org_invites_org_status", "org_id", "status"),
+        # 按被邀请人查邀请
+        Index("ix_org_invites_invitee_status", "invitee_user_id", "status"),
+    )
+
+    # 主键，自增
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # 被邀请加入的组织
+    org_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    # 邀请人（owner）user_id
+    inviter_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    # 被邀请的已注册用户 id
+    invitee_user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    # 加入后的角色（本期固定 member）
+    role: Mapped[str] = mapped_column(String(20), default="member", nullable=False)
+    # 状态：pending / accepted / rejected / revoked / expired
+    status: Mapped[str] = mapped_column(
+        String(20), default="pending", server_default="pending", nullable=False
+    )
+    # 过期时间（默认 7 天）
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # 被邀请人同意 / 拒绝时间
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class Notification(Base, TimestampMixin):
+    """站内通知表：通用通知基础设施，按 user_id 隔离。"""
+
+    __tablename__ = "notifications"
+    __table_args__ = (
+        # 按用户 + 已读状态查列表 / 未读数
+        Index("ix_notifications_user_read", "user_id", "is_read", "created_at"),
+        # 按用户 + 类型查询
+        Index("ix_notifications_user_type", "user_id", "type", "created_at"),
+    )
+
+    # 主键，自增
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # 接收通知的用户 id
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    # 通知类型：org_invite / system_announcement
+    type: Mapped[str] = mapped_column(String(32), nullable=False)
+    # 通知标题
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    # 通知正文（纯文本）
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    # 类型相关结构化数据
+    payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # 关联业务记录 id（如 org_invite 对应邀请 id），便于处理时回写通知
+    ref_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 是否已读
+    is_read: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
+    )
+    # 已读时间
+    read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # 软删除标记
+    is_deleted: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
+    )
+
+
 class ModelConfig(Base, TimestampMixin):
-    """模型配置表：每个用户可配置多套，其中一套为默认。"""
+    """模型配置表：个人或组织可配置多套，其中一套为默认。"""
 
     __tablename__ = "model_configs"
 
     # 主键，自增
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    # 所属用户 id（多租户隔离关键字段）
+    # 所属用户 id（个人配置为所有者；组织配置为创建者）
     user_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    # 归属组织 id：NULL 表示个人配置
+    org_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     # 配置标签 / 名称
     label: Mapped[str] = mapped_column(String(255), nullable=False)
     # OpenAI 兼容接口地址
@@ -95,8 +213,10 @@ class Folder(Base, TimestampMixin):
 
     # 主键，自增
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    # 所属用户 id（多租户隔离关键字段）
+    # 创建者 user_id（个人空间即所有者）
     user_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    # 归属组织 id：NULL 表示个人文件夹
+    org_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     # 文件夹名称
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     # 描述（可空，检索时拼入上下文）
@@ -112,22 +232,26 @@ class Document(Base, TimestampMixin):
 
     __tablename__ = "documents"
     __table_args__ = (
-        # 部分唯一索引：借助生成列 active_file_hash 实现——软删行落到 NULL 即不冲突，
-        # 从而允许「删除后重新上传同名文件」而不被唯一约束拦截
+        # 部分唯一索引：scope_key 区分个人 / 组织范围，active_file_hash 软删后为 NULL，
+        # 从而允许「软删后重新上传同一文件」且个人与组织去重互不影响
         Index(
-            "uq_documents_user_active_hash",
-            "user_id",
+            "uq_documents_scope_active_hash",
+            "scope_key",
             "active_file_hash",
             unique=True,
         ),
         # 按用户 + 文件夹查询文档列表
         Index("ix_documents_user_folder", "user_id", "folder_id"),
+        # 按组织 + 文件夹查询组织文档
+        Index("ix_documents_org_folder", "org_id", "folder_id"),
     )
 
     # 主键，自增
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    # 所属用户 id
+    # 创建者 / 上传者 user_id
     user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    # 归属组织 id：NULL 表示个人文档
+    org_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     # 所属文件夹 id（可空，表示根目录）
     folder_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # 原始文件名
@@ -163,6 +287,16 @@ class Document(Base, TimestampMixin):
         Computed("CASE WHEN is_deleted = 0 THEN file_hash ELSE NULL END", persisted=True),
         nullable=True,
     )
+    # 生成列：范围键（u:user_id 或 o:org_id），用于个人 / 组织范围内的文件去重
+    scope_key: Mapped[str | None] = mapped_column(
+        String(64),
+        Computed(
+            "CASE WHEN org_id IS NULL THEN CONCAT('u:', user_id) "
+            "ELSE CONCAT('o:', org_id) END",
+            persisted=True,
+        ),
+        nullable=True,
+    )
 
 
 class DocChunk(Base, TimestampMixin):
@@ -172,6 +306,8 @@ class DocChunk(Base, TimestampMixin):
     __table_args__ = (
         # BM25 按用户 + 文件夹加载
         Index("ix_doc_chunks_user_folder", "user_id", "folder_id"),
+        # BM25 按组织 + 文件夹加载
+        Index("ix_doc_chunks_org_folder", "org_id", "folder_id"),
         # 删除 / 溯源按文档查
         Index("ix_doc_chunks_document", "document_id"),
     )
@@ -180,8 +316,10 @@ class DocChunk(Base, TimestampMixin):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     # 所属文档 id
     document_id: Mapped[int] = mapped_column(Integer, nullable=False)
-    # 所属用户 id（冗余，租户过滤）
+    # 上传者 / 创建者 user_id（冗余）
     user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    # 归属组织 id：NULL 表示个人切片
+    org_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # 所属文件夹 id（冗余，按文件夹检索）
     folder_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # chunk 在文档内的序号

@@ -1,16 +1,16 @@
-"""认证路由：注册 / 登录。"""
-#FastAPI 子路由工具，用来拆分接口
-from fastapi import APIRouter
+"""认证路由：注册 / 登录 / 当前用户。"""
+from fastapi import APIRouter, Depends
 
-#来自runtime/deps.py，是带Depends(get_db)注解的类型；路由函数写db: DBSession，FastAPI 依赖注入自动给这个接口分配一个数据库异步会话
-from app.runtime.deps import DBSession
-#业务服务类，真正实现注册、登录逻辑；路由把 db 会话传给 Service
+from app.runtime.deps import DBSession, get_current_user
 from app.service.auth_service import AuthService
-#types 下面 4 个 Pydantic 模型
-from app.types.auth import LoginRequest, RegisterRequest, TokenResponse, UserResponse
+from app.types.auth import (
+    LoginRequest,
+    ProfileUpdate,
+    RegisterRequest,
+    TokenResponse,
+    UserResponse,
+)
 
-#prefix="/auth"：本文件所有接口自动加上前缀
-#tags=["认证"]：在 Swagger 文档把这一组接口归类到「认证」分组
 router = APIRouter(prefix="/auth", tags=["认证"])
 
 
@@ -18,10 +18,10 @@ router = APIRouter(prefix="/auth", tags=["认证"])
     "/register",
     response_model=UserResponse,
     status_code=201,
-    summary="用户注册",
+    summary="用户注册（可同时创建组织账号）",
 )
 async def register(req: RegisterRequest, db: DBSession) -> UserResponse:
-    """注册新用户。"""
+    """注册新用户；选择组织账号时同一事务创建组织并成为管理员。"""
     return await AuthService(db).register(req)
 
 
@@ -33,3 +33,19 @@ async def register(req: RegisterRequest, db: DBSession) -> UserResponse:
 async def login(req: LoginRequest, db: DBSession) -> TokenResponse:
     """登录并返回 JWT。"""
     return await AuthService(db).login(req)
+
+
+@router.get("/me", response_model=UserResponse, summary="当前登录用户")
+async def me(user: UserResponse = Depends(get_current_user)) -> UserResponse:
+    """返回当前登录用户信息。"""
+    return user
+
+
+@router.put("/me", response_model=UserResponse, summary="修改个人信息")
+async def update_me(
+    req: ProfileUpdate,
+    db: DBSession,
+    user: UserResponse = Depends(get_current_user),
+) -> UserResponse:
+    """修改当前用户个人信息（当前支持昵称，后续可扩展头像等）。"""
+    return await AuthService(db).update_profile(user.id, req)

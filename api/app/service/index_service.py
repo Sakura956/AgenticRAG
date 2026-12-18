@@ -53,6 +53,7 @@ class IndexService:
             # 2) 切分（每个 chunk 附带 user_id / folder_id / document_id / filename / chunk_index）
             base_metadata = {
                 "user_id": doc.user_id,
+                "org_id": doc.org_id,
                 "folder_id": doc.folder_id,
                 "document_id": doc.id,
                 "filename": doc.filename,
@@ -78,7 +79,7 @@ class IndexService:
             if new_items:
                 # LangChain Embeddings / VectorStore 抽象贯穿入库管线
                 embeddings = as_langchain_embeddings(
-                    await resolve_embedder(self.db, doc.user_id)
+                    await resolve_embedder(self.db, doc.user_id, org_id=doc.org_id)
                 )
                 texts = [chunk.page_content for chunk, _ in new_items]
                 vectors = await embeddings.aembed_documents(texts)
@@ -87,6 +88,7 @@ class IndexService:
                 ChromaLangChainVectorStore(
                     user_id=doc.user_id,
                     folder_id=doc.folder_id,
+                    org_id=doc.org_id,
                     embedding=embeddings,
                 ).add_texts(
                     texts,
@@ -102,6 +104,7 @@ class IndexService:
                     DocChunk(
                         document_id=doc.id,
                         user_id=doc.user_id,
+                        org_id=doc.org_id,
                         folder_id=doc.folder_id,
                         chunk_index=chunk.metadata["chunk_index"],
                         content=chunk.page_content,
@@ -141,8 +144,10 @@ class IndexService:
     def _chroma_metadata(chunk) -> dict:
         """把 chunk 元数据收敛为 Chroma 允许的原始类型（None → 根目录 0）。"""
         metadata = {
-            # user_id / folder_id 是阶段 4 检索时 Chroma where 过滤的依据
+            # user_id / org_id / folder_id 是检索时 Chroma where 过滤的依据
             "user_id": chunk.metadata["user_id"],
+            # 个人文档 org_id 为空统一记为 0
+            "org_id": chunk.metadata.get("org_id") or 0,
             "folder_id": chunk.metadata.get("folder_id") or 0,
             "document_id": chunk.metadata["document_id"],
             "filename": chunk.metadata["filename"],

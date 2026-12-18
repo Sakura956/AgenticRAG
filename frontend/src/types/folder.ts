@@ -1,6 +1,9 @@
 /** 文件夹 */
 export interface Folder {
   id: number
+  user_id?: number
+  org_id?: number | null
+  scope?: 'personal' | 'org'
   name: string
   description: string | null
   created_at: string

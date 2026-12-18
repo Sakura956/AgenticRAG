@@ -4,6 +4,13 @@ import { ElMessage } from 'element-plus'
 import router from '@/router'
 import { useAuthStore } from '@/stores/auth'
 
+// 扩展请求配置：silent=true 时失败不弹全局错误提示（如后台轮询未读数）
+declare module 'axios' {
+  interface AxiosRequestConfig {
+    silent?: boolean
+  }
+}
+
 // 后端基础地址，可通过环境变量 VITE_API_BASE_URL 覆盖
 const baseURL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000'
 
@@ -13,11 +20,23 @@ const http = axios.create({
   timeout: 15000,
 })
 
-// 请求拦截器：自动注入 JWT
+// 请求拦截器：自动注入 JWT 与当前工作区组织头
 http.interceptors.request.use((config) => {
   const auth = useAuthStore()
   if (auth.token) {
     config.headers.Authorization = `Bearer ${auth.token}`
+  }
+  // 调用方显式传了 X-Org-Id（含空字符串表示强制个人空间）时不覆盖；
+  // 未显式传且在组织工作区时自动附带 X-Org-Id。
+  const headerAccessor = config.headers as unknown as {
+    has?: (name: string) => boolean
+  }
+  const hasExplicitOrgHeader =
+    typeof headerAccessor?.has === 'function'
+      ? headerAccessor.has('X-Org-Id')
+      : Boolean((config.headers as Record<string, unknown>)?.['X-Org-Id'] !== undefined)
+  if (!hasExplicitOrgHeader && auth.currentOrgId !== null) {
+    config.headers['X-Org-Id'] = String(auth.currentOrgId)
   }
   return config
 })
@@ -42,13 +61,22 @@ http.interceptors.response.use(
   (error: unknown) => {
     const auth = useAuthStore()
     if (axios.isAxiosError(error) && error.response?.status === 401) {
+      // 只有原本还持有 token 时才提示登录失效；主动退出后残留请求的 401 不弹窗
+      const hadToken = Boolean(auth.token)
       auth.logout()
       // 避免在登录页重复跳转
       if (router.currentRoute.value.name !== 'login') {
         router.push({ name: 'login' })
       }
+      if (hadToken && !error.config?.silent) {
+        ElMessage.error('登录状态已失效，请重新登录')
+      }
+      return Promise.reject(error)
     }
-    ElMessage.error(extractErrorMessage(error))
+    // silent 请求（后台轮询等）失败时不弹全局提示
+    if (!axios.isAxiosError(error) || !error.config?.silent) {
+      ElMessage.error(extractErrorMessage(error))
+    }
     return Promise.reject(error)
   },
 )

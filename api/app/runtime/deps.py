@@ -1,43 +1,66 @@
-"""FastAPI 依赖注入：数据库会话与当前登录用户。
+"""FastAPI 依赖注入：数据库会话、当前登录用户与工作区上下文。
 
-说明：本模块是 runtime 层唯一的「基础设施接线点」——
-它只负责把数据库会话、当前用户注入到路由函数，不编写任何数据访问或业务逻辑
-（那些统一在 repo/ 与 service/ 层）。为保持分层清晰，路由层不直接 import repo/
-或 sqlalchemy，而是通过本模块提供的 DBSession 依赖注入数据库会话。
+说明：本模块是 runtime 层唯一的「基础设施接线点」，只负责把数据库会话、当前用户、
+可选的组织工作区解析后注入路由函数，不编写数据访问或业务逻辑。
 """
-#Python3.9+，FastAPI 推荐写法，给类型附加`Depends`依赖信息；
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, status
-#FastAPI 内置 Bearer Token 鉴权工具，解析请求头
+from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-#SQLAlchemy 异步数据库会话类型
 from sqlalchemy.ext.asyncio import AsyncSession
-#来自repo/db/database.py，生成每个请求独立的数据库会话
+
 from app.repo.db.database import get_db
 from app.service.auth_service import AuthService
+from app.service.organization_service import OrganizationService
 from app.types.auth import UserResponse
+from app.types.scope import KnowledgeScope, WorkspaceContext
 
 # Bearer 鉴权方案；auto_error=False 让我们能自定义 401 文案
 _bearer_scheme = HTTPBearer(auto_error=False)
 
 # 数据库会话依赖：路由函数用 `db: DBSession` 即可拿到同一个请求内的会话
-#Annotated[真实类型, Depends(依赖函数)]:真实类型：AsyncSession（sqlalchemy 异步会话）,`Depends(get_db)`：每个 HTTP 请求调用`get_db()`拿到会话，注入到参数
 DBSession = Annotated[AsyncSession, Depends(get_db)]
 
-#获取当前登录用户（鉴权依赖）
+
 async def get_current_user(
     credentials: Annotated[
         HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)
     ],
     db: DBSession,
 ) -> UserResponse:
-    """解析 Authorization: Bearer <token>，返回当前登录用户。
-
-    未携带凭据 / 凭据无效时统一返回 401。
-    """
+    """解析 Authorization: Bearer <token>，返回当前登录用户。"""
     if credentials is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="未提供认证信息"
         )
     return await AuthService(db).get_current_user(credentials.credentials)
+
+
+async def get_workspace_context(
+    db: DBSession,
+    user: Annotated[UserResponse, Depends(get_current_user)],
+    x_org_id: Annotated[str | None, Header(alias="X-Org-Id")] = None,
+) -> WorkspaceContext:
+    """解析当前工作区：未带 / 空 X-Org-Id 为个人空间，否则实时校验组织成员身份。"""
+    raw = (x_org_id or "").strip()
+    if not raw:
+        return WorkspaceContext(
+            user_id=user.id, scope=KnowledgeScope.personal(user.id), role=None
+        )
+    try:
+        org_id = int(raw)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="X-Org-Id 不合法"
+        ) from exc
+    # 校验组织存在且当前用户是 active 成员（被移除后立即失效）
+    _, membership = await OrganizationService(db).require_member(org_id, user.id)
+    return WorkspaceContext(
+        user_id=user.id,
+        scope=KnowledgeScope.organization(org_id),
+        role=membership.role,
+    )
+
+
+# 工作区上下文依赖：知识库 / 模型配置路由用 `workspace: WorkspaceDep`
+WorkspaceDep = Annotated[WorkspaceContext, Depends(get_workspace_context)]

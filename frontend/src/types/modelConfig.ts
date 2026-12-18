@@ -1,6 +1,8 @@
 /** 模型配置（后端返回，api_key 已脱敏） */
 export interface ModelConfig {
   id: number
+  /** 归属组织 id：null 表示个人配置 */
+  org_id?: number | null
   label: string
   base_url: string
   api_key_masked: string

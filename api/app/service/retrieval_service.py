@@ -1,11 +1,10 @@
-"""检索业务编排：LangChain 双路召回（向量 + BM25）→ RRF 融合 → 低相关兜底。
+"""检索业务编排：按范围执行 LangChain 双路召回（向量 + BM25）→ RRF 融合 → 低相关兜底。
 
-阶段 8 起检索内核换成 LangChain：
-- 向量路：``KnowledgeBaseRetriever`` → ``ChromaLangChainVectorStore``（保留租户过滤与跨进程刷新）
-- BM25 路：``BM25Retriever`` + 中文 ``preprocess_func``
-- 融合：``EnsembleRetriever``（内部即 RRF，c=60）
-
-service 层只负责「阈值判断 + 转成业务结构」，不直接碰 Chroma / langchain 细节。
+支持个人范围、组织范围，以及「个人 + 组织」混合范围：
+- 每个范围用各自的 embedder（个人默认 / 组织默认）生成查询向量并分别召回；
+- 范围内向量 + BM25 经 EnsembleRetriever 融合；
+- 多范围结果再按 chunk_key 做跨范围 RRF 合并；
+- 所有范围的向量 top1 都低于阈值（或无结果）才拒答。
 """
 from dataclasses import dataclass, field
 
@@ -25,9 +24,9 @@ from app.repo.vector.retriever import (
 )
 from app.repo.vector.vector_store import ChromaLangChainVectorStore
 from app.service.embedder_factory import resolve_embedder
+from app.types.scope import KnowledgeScope
 
 # RRF 融合常数：score = Σ 1/(k + rank)，k 越大排名越「抹平」
-# EnsembleRetriever 内部同样使用 c=60；这里只用于给 sources.score 一个近似的展示值
 _RRF_K = 60
 
 # 双路各自召回条数（融合前）
@@ -42,11 +41,17 @@ _SIMILARITY_THRESHOLD = 0.35
 
 # 兼容旧 import：分词函数已迁到 repo/vector/retriever.py
 __all__ = [
+    "get_retrieval_threshold",
     "RetrievalService",
     "RetrievalOutcome",
     "RetrievedChunk",
     "_tokenize",
 ]
+
+
+def get_retrieval_threshold() -> float:
+    """返回低相关拒答阈值（供测试 / 评估脚本引用）。"""
+    return _SIMILARITY_THRESHOLD
 
 
 @dataclass
@@ -63,6 +68,10 @@ class RetrievedChunk:
     rrf_score: float = 0.0
     # 向量相似度（仅向量路命中时有值，1 - cosine distance）
     similarity: float | None = None
+    # 来源范围：personal / org
+    scope: str = "personal"
+    # 来源所属组织 id（个人来源为空）
+    org_id: int | None = None
 
 
 @dataclass
@@ -82,37 +91,42 @@ class RetrievalService:
         self.db = db
 
     async def resolve_folder(
-        self, user_id: int, folder_id: int | None
+        self,
+        user_id: int,
+        folder_id: int | None,
+        scopes: list[KnowledgeScope] | None = None,
     ) -> Folder | None:
-        """校验文件夹归属并返回对象；folder_id 为空或根目录返回 None。"""
+        """校验文件夹属于允许的范围并返回对象；folder_id 为空返回 None。"""
         if folder_id is None:
             return None
-        folder = await FolderRepo(self.db).get_by_id(user_id, folder_id)
-        if folder is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail="文件夹不存在"
+        allowed_scopes = scopes or [KnowledgeScope.personal(user_id)]
+        for scope in allowed_scopes:
+            folder = await FolderRepo(self.db).get_in_scope(
+                user_id, folder_id, scope.org_id
             )
-        return folder
-
-    async def search(
-        self, user_id: int, query: str, folder_id: int | None = None
-    ) -> RetrievalOutcome:
-        """执行双路召回并融合，返回可拼入 Prompt 的命中列表。
-
-        :param query: 已改写 / 归一化的独立问题
-        :param folder_id: 为 None 时检索全知识库，否则限定该文件夹
-        """
-        merged, vector_top1_similarity = await self._rank(
-            user_id, query, folder_id, hybrid=True
+            if folder is not None:
+                return folder
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="文件夹不存在"
         )
 
-        # 低相关兜底：无结果 或 向量路 top1 相似度过低 → 拒答（上层可据此触发联网兜底）
+    async def search(
+        self,
+        user_id: int,
+        query: str,
+        folder_id: int | None = None,
+        scopes: list[KnowledgeScope] | None = None,
+    ) -> RetrievalOutcome:
+        """执行范围化双路召回并融合，返回可拼入 Prompt 的命中列表。"""
+        allowed_scopes = scopes or [KnowledgeScope.personal(user_id)]
+        merged, similarities = await self._rank(
+            user_id, query, folder_id, allowed_scopes, hybrid=True
+        )
+
         if not merged:
             return RetrievalOutcome(rejected=True, reject_reason="empty")
-        if (
-            vector_top1_similarity is not None
-            and vector_top1_similarity < _SIMILARITY_THRESHOLD
-        ):
+        valid_similarities = [s for s in similarities if s is not None]
+        if not valid_similarities or max(valid_similarities) < _SIMILARITY_THRESHOLD:
             return RetrievalOutcome(rejected=True, reject_reason="low_relevance")
 
         return RetrievalOutcome(hits=merged[:_CONTEXT_LIMIT])
@@ -125,79 +139,123 @@ class RetrievalService:
         hybrid: bool = True,
         limit: int = 20,
     ) -> list[RetrievedChunk]:
-        """评估用（阶段 7）：返回完整排序结果，不做低相关拒答。
-
-        hybrid=False 时只走向量路，便于在评估脚本里对比「纯向量 vs 混合 + RRF」。
-        """
-        merged, _ = await self._rank(user_id, query, folder_id, hybrid=hybrid)
+        """评估用：返回个人范围完整排序结果，不做低相关拒答。"""
+        merged, _ = await self._rank(
+            user_id,
+            query,
+            folder_id,
+            [KnowledgeScope.personal(user_id)],
+            hybrid=hybrid,
+        )
         return merged[:limit]
 
     async def _rank(
-        self, user_id: int, query: str, folder_id: int | None, hybrid: bool
-    ) -> tuple[list[RetrievedChunk], float | None]:
-        """召回 + 融合核心，返回（排序后的命中, 向量路 top1 相似度）。"""
-        lc_embeddings = as_langchain_embeddings(
-            await resolve_embedder(self.db, user_id)
-        )
+        self,
+        user_id: int,
+        query: str,
+        folder_id: int | None,
+        scopes: list[KnowledgeScope],
+        hybrid: bool,
+    ) -> tuple[list[RetrievedChunk], list[float | None]]:
+        """召回 + 融合核心，返回（排序后的命中, 各范围向量 top1 相似度）。"""
+        doc_repo = DocumentRepo(self.db)
+        folder_repo = FolderRepo(self.db)
+        chunk_repo = DocChunkRepo(self.db)
 
-        # 删除一致性：剔除已软删文档的命中（不等 cleanup 任务完成也立即生效）
-        active_doc_ids = set(
-            await DocumentRepo(self.db).list_active_ids(user_id)
-        )
+        scoped_results: list[list[RetrievedChunk]] = []
+        similarities: list[float | None] = []
 
-        vector_retriever = KnowledgeBaseRetriever(
-            store=ChromaLangChainVectorStore(
+        for scope in scopes:
+            org_id = scope.org_id
+            # 指定了 folder_id 时，只检索确实属于该范围的那个文件夹
+            if folder_id is not None:
+                folder = await folder_repo.get_in_scope(user_id, folder_id, org_id)
+                if folder is None:
+                    continue
+
+            lc_embeddings = as_langchain_embeddings(
+                await resolve_embedder(self.db, user_id, org_id=org_id)
+            )
+            # 删除一致性：剔除已软删文档的命中
+            active_doc_ids = set(
+                await doc_repo.list_active_ids(user_id, org_id=org_id)
+            )
+            vector_retriever = KnowledgeBaseRetriever(
+                store=ChromaLangChainVectorStore(
+                    user_id=user_id,
+                    org_id=org_id,
+                    folder_id=folder_id,
+                    embedding=lc_embeddings,
+                ),
+                embedder=lc_embeddings,
                 user_id=user_id,
                 folder_id=folder_id,
-                embedding=lc_embeddings,
-            ),
-            embedder=lc_embeddings,
-            user_id=user_id,
-            folder_id=folder_id,
-            top_k=_VECTOR_TOP_K,
-            active_doc_ids=active_doc_ids,
-        )
+                top_k=_VECTOR_TOP_K,
+                active_doc_ids=active_doc_ids,
+            )
 
-        if hybrid:
-            chunks = await DocChunkRepo(self.db).list_for_bm25(user_id, folder_id)
-            bm25_retriever = build_bm25_retriever(chunks, k=_BM25_TOP_K)
-            if bm25_retriever is None:
-                documents = await vector_retriever.ainvoke(query)
-            else:
-                retriever = build_hybrid_retriever(
-                    vector_retriever, bm25_retriever
+            if hybrid:
+                chunks = await chunk_repo.list_for_bm25(
+                    user_id, folder_id, org_id=org_id
                 )
-                documents = await retriever.ainvoke(query)
-        else:
-            documents = await vector_retriever.ainvoke(query)
+                bm25_retriever = build_bm25_retriever(chunks, k=_BM25_TOP_K)
+                if bm25_retriever is None:
+                    documents = await vector_retriever.ainvoke(query)
+                else:
+                    retriever = build_hybrid_retriever(vector_retriever, bm25_retriever)
+                    documents = await retriever.ainvoke(query)
+            else:
+                documents = await vector_retriever.ainvoke(query)
 
-        # 向量路 top1 的余弦相似度，作为低相关兜底的门槛（与融合排序无关）
-        vector_top1_similarity = (
-            float(vector_retriever.last_docs[0].metadata["similarity"])
-            if vector_retriever.last_docs
-            else None
-        )
+            vector_top1_similarity = (
+                float(vector_retriever.last_docs[0].metadata["similarity"])
+                if vector_retriever.last_docs
+                else None
+            )
+            similarities.append(vector_top1_similarity)
 
-        # EnsembleRetriever 按 id_key 去重，这里再做一次保底去重
+            scope_chunks: list[RetrievedChunk] = []
+            seen_keys: set[str] = set()
+            for rank, document in enumerate(documents):
+                metadata = document.metadata
+                key = (
+                    metadata.get("chunk_key")
+                    or f'{metadata.get("document_id", 0)}:{metadata.get("chunk_index", 0)}'
+                )
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                similarity = metadata.get("similarity")
+                scope_chunks.append(
+                    RetrievedChunk(
+                        key=key,
+                        content=document.page_content,
+                        document_id=int(metadata.get("document_id", 0)),
+                        filename=str(metadata.get("filename", "")),
+                        chunk_index=int(metadata.get("chunk_index", 0)),
+                        rrf_score=1.0 / (_RRF_K + rank),
+                        similarity=float(similarity) if similarity is not None else None,
+                        scope="org" if org_id is not None else "personal",
+                        org_id=org_id,
+                    )
+                )
+            scoped_results.append(scope_chunks)
+
+        return self._merge_scopes(scoped_results), similarities
+
+    @staticmethod
+    def _merge_scopes(
+        scoped_results: list[list[RetrievedChunk]]
+    ) -> list[RetrievedChunk]:
+        """跨范围 RRF 合并：同一 chunk 累加分值，按总分降序返回。"""
         chunk_map: dict[str, RetrievedChunk] = {}
-        for rank, document in enumerate(documents):
-            metadata = document.metadata
-            key = (
-                metadata.get("chunk_key")
-                or f'{metadata.get("document_id", 0)}:{metadata.get("chunk_index", 0)}'
-            )
-            if key in chunk_map:
-                continue
-            similarity = metadata.get("similarity")
-            chunk_map[key] = RetrievedChunk(
-                key=key,
-                content=document.page_content,
-                document_id=int(metadata.get("document_id", 0)),
-                filename=str(metadata.get("filename", "")),
-                chunk_index=int(metadata.get("chunk_index", 0)),
-                # Ensemble 不暴露原始 RRF 分；按最终排名折算一个可展示的分数
-                rrf_score=1.0 / (_RRF_K + rank),
-                similarity=float(similarity) if similarity is not None else None,
-            )
-
-        return list(chunk_map.values()), vector_top1_similarity
+        scores: dict[str, float] = {}
+        for scope_chunks in scoped_results:
+            for rank, chunk in enumerate(scope_chunks):
+                if chunk.key not in chunk_map:
+                    chunk_map[chunk.key] = chunk
+                    scores[chunk.key] = 0.0
+                scores[chunk.key] += 1.0 / (_RRF_K + rank)
+        for key, chunk in chunk_map.items():
+            chunk.rrf_score = scores[key]
+        return sorted(chunk_map.values(), key=lambda c: c.rrf_score, reverse=True)

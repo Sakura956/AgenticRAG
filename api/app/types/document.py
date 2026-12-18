@@ -5,6 +5,7 @@ repo 层（ORM 默认值）与 service 层（状态流转）都从这里引用�
 """
 import enum
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -26,6 +27,15 @@ class DocumentResponse(BaseModel):
     """文档元数据 + 状态响应体。"""
 
     id: int
+    # 创建者 / 上传者 user_id
+    user_id: int = 0
+    # 归属组织 id：None 表示个人文档
+    org_id: int | None = None
+    # 归属范围：personal / org
+    scope: Literal["personal", "org"] = "personal"
+    # 上传者展示信息（昵称缺省取邮箱前缀）
+    uploader_nickname: str | None = None
+    uploader_email: str | None = None
     folder_id: int | None
     filename: str
     file_ext: str

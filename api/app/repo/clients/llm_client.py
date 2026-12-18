@@ -5,7 +5,11 @@
 
 严格分层：``langchain_openai`` 只允许出现在 repo/ 层；service 层通过
 ``ChatClient`` / ``as_runnable()`` 使用，不直接 import provider SDK。
+
+职责：封装所有 OpenAI 兼容大模型的调用，屏蔽底层 LangChain 实现细节，
+向上层 service 提供统一的非流式 / 流式调用接口；同时做数据格式适配，对齐后端内部模型、前端返回契约。
 """
+#异步迭代器类型注解，流式接口返回异步生成器
 from collections.abc import AsyncIterator
 
 from langchain_core.messages import (
@@ -18,8 +22,12 @@ from langchain_core.messages import (
 
 def content_to_text(content) -> str:
     """把 LangChain 的 content（str 或 content blocks）归一化为纯文本。"""
+    """penAI 兼容接口的content有两种格式，普通字符串和多模态block数组形式，
+    LangChain 直接透传原始 content，上层业务（service 聊天逻辑、SSE 流式推送）只需要纯文本"""
+    # 普通字符串直接返回
     if isinstance(content, str):
         return content
+    #如果是列表（content‑blocks）：遍历每个块，取字符串或者字典里`text`字段，拼接成纯文本
     if isinstance(content, list):
         parts: list[str] = []
         for block in content:
@@ -29,6 +37,7 @@ def content_to_text(content) -> str:
                 # 兼容 {"type": "text", "text": ...} 等 content block 形式
                 parts.append(block.get("text") or "")
         return "".join(parts)
+    #兜底：任何其他类型，转字符串；空值返回空字符串
     return str(content or "")
 
 
@@ -47,6 +56,7 @@ def usage_to_dict(message: AIMessage | AIMessageChunk) -> dict | None:
 class ChatClient:
     """OpenAI 兼容对话客户端（LangChain ChatModel 适配）。"""
 
+    #收来自上层service/model_config_service.py解析出来的用户模型配置，初始化 ChatOpenAI
     def __init__(
         self, base_url: str, api_key: str, model: str, stream_usage: bool = True
     ) -> None:
@@ -62,18 +72,21 @@ class ChatClient:
         )
         self._model = model
 
+    #项目 RAG 核心逻辑用了LCEL 表达式、LangGraph 状态机，这两套组件需要传入 LangChain 的Runnable对象
     def as_runnable(self):
         """返回底层 ChatModel，供 LCEL / LangGraph 直接编排。"""
         return self._llm
 
+    #非流式调用
     async def complete(
         self, messages: list[dict], temperature: float = 0.7
     ) -> str:
         """发起一次非流式对话，返回助手回复文本。"""
-        lc_messages: list[BaseMessage] = convert_to_messages(messages)
+        lc_messages: list[BaseMessage] = convert_to_messages(messages)#转换为 LangChain 的 BaseMessage 类型
         response = await self._llm.bind(temperature=temperature).ainvoke(lc_messages)
         return content_to_text(response.content)
 
+    #流式调用
     async def stream_complete(
         self, messages: list[dict], temperature: float = 0.7
     ) -> AsyncIterator[tuple[str, dict | None]]:
@@ -81,6 +94,8 @@ class ChatClient:
 
         usage 由 ``stream_usage=True`` 保证在末个 chunk 返回；若服务端不支持，
         则为 None，由上层忽略。
+
+        AsyncIterator[tuple[str, dict | None]]，每一次迭代返回：当前增量文本片段, token用量字典或者None
         """
         lc_messages: list[BaseMessage] = convert_to_messages(messages)
         usage = None

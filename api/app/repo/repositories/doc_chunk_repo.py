@@ -38,17 +38,22 @@ class DocChunkRepo:
         await self.db.execute(stmt)
 
     async def list_for_bm25(
-        self, user_id: int, folder_id: int | None = None
+        self,
+        user_id: int,
+        folder_id: int | None = None,
+        org_id: int | None = None,
     ) -> list[dict]:
-        """加载某用户（可选文件夹）的全部未删除 chunk，附带 filename（阶段 4 BM25 路召回）。
+        """加载某范围（可选文件夹）的全部未删除 chunk，附带 filename。
 
-        返回字典列表，字段与向量路命中结果对齐：content / document_id / folder_id /
-        chunk_index / filename，供 BM25 建索引与引用溯源统一使用。
+        个人范围按 user_id 且 org_id IS NULL 过滤；组织范围按 org_id 过滤，
+        不再限制上传者，保证全体成员共享组织知识库。
         """
         stmt = (
             select(
                 DocChunk.id,
                 DocChunk.document_id,
+                DocChunk.user_id,
+                DocChunk.org_id,
                 DocChunk.folder_id,
                 DocChunk.chunk_index,
                 DocChunk.content,
@@ -59,13 +64,19 @@ class DocChunkRepo:
             )
             .join(Document, Document.id == DocChunk.document_id)
             .where(
-                DocChunk.user_id == user_id,
                 DocChunk.is_deleted.is_(False),
                 # 删除文档后立即从 BM25 候选中剔除（不必等 cleanup 任务完成）
                 Document.is_deleted.is_(False),
             )
             .order_by(DocChunk.id.asc())
         )
+        if org_id is None:
+            stmt = stmt.where(
+                DocChunk.user_id == user_id,
+                DocChunk.org_id.is_(None),
+            )
+        else:
+            stmt = stmt.where(DocChunk.org_id == org_id)
         if folder_id is not None:
             stmt = stmt.where(DocChunk.folder_id == folder_id)
 
@@ -74,6 +85,8 @@ class DocChunkRepo:
             {
                 "chunk_id": row.id,
                 "document_id": row.document_id,
+                "user_id": row.user_id,
+                "org_id": row.org_id,
                 "folder_id": row.folder_id,
                 "chunk_index": row.chunk_index,
                 "content": row.content,

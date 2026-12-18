@@ -146,7 +146,7 @@ _LOADERS = {
     "pdf": _PdfLoader,
 }
 
-
+# 加载文件内容
 async def load_document(storage_path: str, file_ext: str) -> list[Document]:
     """按扩展名分派加载器，返回 LangChain ``Document`` 列表。"""
     path = Path(storage_path)

@@ -35,8 +35,10 @@ from app.service.context_builder import (
     build_web_sources_and_context,
     source_snapshot,
 )
+from app.service.organization_service import OrganizationService
 from app.service.prompts import REWRITE_SYSTEM, SYSTEM_PROMPT, is_followup
 from app.service.retrieval_service import RetrievalService
+from app.types.scope import KnowledgeScope
 from app.types.chat import (
     ChatMessageResponse,
     ChatRequest,
@@ -136,13 +138,17 @@ class ChatService:
         conversation = await self._resolve_conversation(
             user_id, req.conversation_id, req.message
         )
-        client = await self._build_chat_client(user_id)
+        scopes = await self._resolve_kb_scopes(user_id, req) if req.use_kb else None
+        client = await self._build_chat_client(
+            user_id,
+            org_id=req.org_id if req.use_kb and req.kb_scope in ("org", "both") else None,
+        )
         history = await self._load_history(user_id, conversation.id)
 
         try:
             if req.use_kb:
                 return await self._chat_with_kb(
-                    user_id, req, conversation, client, history
+                    user_id, req, conversation, client, history, scopes
                 )
             return await self._chat_plain(
                 user_id, req, conversation, client, history
@@ -168,12 +174,16 @@ class ChatService:
             conversation = await self._resolve_conversation(
                 user_id, req.conversation_id, req.message
             )
-            client = await self._build_chat_client(user_id)
+            scopes = await self._resolve_kb_scopes(user_id, req) if req.use_kb else None
+            client = await self._build_chat_client(
+                user_id,
+                org_id=req.org_id if req.use_kb and req.kb_scope in ("org", "both") else None,
+            )
             history = await self._load_history(user_id, conversation.id)
 
             if req.use_kb:
                 source = self._rag_events(
-                    user_id, req, conversation, client, history
+                    user_id, req, conversation, client, history, scopes
                 )
             else:
                 source = self._plain_events(
@@ -222,10 +232,11 @@ class ChatService:
         conversation: Conversation,
         client: ChatClient,
         history: list[BaseMessage],
+        scopes: list[KnowledgeScope] | None = None,
     ) -> ChatResponse:
         """RAG 路径：LangGraph 状态机完成改写 / 检索 / 兜底 / 生成。"""
         retrieval = RetrievalService(self.db)
-        folder = await retrieval.resolve_folder(user_id, req.folder_id)
+        folder = await retrieval.resolve_folder(user_id, req.folder_id, scopes)
         rewrite_chain = self._build_rewrite_chain(
             client, folder.description if folder else None
         )
@@ -239,6 +250,7 @@ class ChatService:
             use_web=req.use_web,
             history=history,
             rewrite_chain=rewrite_chain,
+            scopes=scopes,
         )
 
         reply = result.get("answer") or "抱歉，模型没有返回有效内容，请稍后重试。"
@@ -292,12 +304,13 @@ class ChatService:
         conversation: Conversation,
         client: ChatClient,
         history: list[BaseMessage],
+        scopes: list[KnowledgeScope] | None = None,
     ) -> AsyncIterator[dict]:
         """RAG 路径的 SSE 事件流：LangGraph 的 updates 发 sources，messages 发 token。"""
         yield {"type": "status", "data": {"stage": "retrieving"}}
 
         retrieval = RetrievalService(self.db)
-        folder = await retrieval.resolve_folder(user_id, req.folder_id)
+        folder = await retrieval.resolve_folder(user_id, req.folder_id, scopes)
         rewrite_chain = self._build_rewrite_chain(
             client, folder.description if folder else None
         )
@@ -310,6 +323,7 @@ class ChatService:
             use_web=req.use_web,
             history=history,
             rewrite_chain=rewrite_chain,
+            scopes=scopes,
         )
 
         final_answer = ""
@@ -507,10 +521,33 @@ class ChatService:
         await self.conv_repo.touch(user_id, conversation_id)
         await self.db.commit()
 
-    async def _build_chat_client(self, user_id: int) -> ChatClient:
-        """构建 Chat 客户端：优先用户默认配置，缺省回退系统默认模型。"""
+    async def _resolve_kb_scopes(
+        self, user_id: int, req: ChatRequest
+    ) -> list[KnowledgeScope]:
+        """解析并校验问答使用的知识库范围（个人 / 组织 / 两者）。"""
+        if req.kb_scope == "personal":
+            return [KnowledgeScope.personal(user_id)]
+        if req.org_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="使用组织知识库时必须指定 org_id",
+            )
+        # 实时校验成员身份，被移除成员无法再检索组织知识库
+        await OrganizationService(self.db).require_member(req.org_id, user_id)
+        org_scope = KnowledgeScope.organization(req.org_id)
+        if req.kb_scope == "org":
+            return [org_scope]
+        return [KnowledgeScope.personal(user_id), org_scope]
+
+    async def _build_chat_client(
+        self, user_id: int, org_id: int | None = None
+    ) -> ChatClient:
+        """构建 Chat 客户端：个人默认配置 → 组织默认配置（若适用）→ 系统默认。"""
         settings = get_settings()
-        config = await ModelConfigRepo(self.db).get_default(user_id)
+        repo = ModelConfigRepo(self.db)
+        config = await repo.get_default(user_id)
+        if not (config is not None and config.base_url and config.api_key_encrypted and config.model_name):
+            config = await repo.get_default(user_id, org_id) if org_id is not None else None
         if config is not None and config.base_url and config.api_key_encrypted and config.model_name:
             return ChatClient(
                 base_url=config.base_url,
