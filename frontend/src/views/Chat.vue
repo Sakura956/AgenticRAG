@@ -1,18 +1,7 @@
 <template>
   <div class="page">
     <!-- 顶部栏 -->
-    <header class="page-header">
-      <div class="brand">Agentic RAG 知识库平台</div>
-      <nav class="nav">
-        <router-link class="nav-link" :to="{ name: 'kb' }">知识库</router-link>
-        <router-link class="nav-link" :to="{ name: 'chat' }">对话</router-link>
-        <router-link class="nav-link" :to="{ name: 'model-configs' }">模型配置</router-link>
-      </nav>
-      <div class="header-right">
-        <span class="email">{{ auth.email }}</span>
-        <el-button link type="danger" @click="handleLogout">退出登录</el-button>
-      </div>
-    </header>
+    <AppHeader />
 
     <main class="page-main">
       <!-- 左侧：会话列表 -->
@@ -81,6 +70,22 @@
                     >
                       网络
                     </el-tag>
+                    <el-tag
+                      v-else-if="s.scope === 'org'"
+                      class="source-tag"
+                      size="small"
+                      type="warning"
+                    >
+                      组织
+                    </el-tag>
+                    <el-tag
+                      v-else-if="s.scope === 'personal'"
+                      class="source-tag"
+                      size="small"
+                      type="info"
+                    >
+                      个人
+                    </el-tag>
                     <a
                       v-if="s.source_type === 'web' && s.url"
                       class="source-name source-link"
@@ -104,11 +109,33 @@
         <!-- 检索能力开关：知识库检索范围 + 联网兜底 -->
         <div class="kb-bar">
           <el-select
+            v-model="kbScope"
+            class="scope-select"
+            :disabled="!useKb"
+          >
+            <el-option label="个人知识库" value="personal" />
+            <el-option v-if="auth.organizations.length" label="组织知识库" value="org" />
+            <el-option v-if="auth.organizations.length" label="个人 + 组织" value="both" />
+          </el-select>
+          <el-select
+            v-if="useKb && kbScope !== 'personal'"
+            v-model="chatOrgId"
+            class="org-select"
+            placeholder="选择组织"
+          >
+            <el-option
+              v-for="org in auth.organizations"
+              :key="org.id"
+              :label="org.name"
+              :value="org.id"
+            />
+          </el-select>
+          <el-select
             v-model="folderId"
             class="folder-select"
             clearable
-            placeholder="全部知识库"
-            :disabled="!useKb"
+            :placeholder="folderPlaceholder"
+            :disabled="!useKb || kbScope === 'both'"
           >
             <el-option
               v-for="folder in folders"
@@ -144,19 +171,18 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
+import AppHeader from '@/components/AppHeader.vue'
 import { deleteConversation, listConversations, listMessages, streamChat } from '@/api/chat'
 import { listFolders } from '@/api/kb'
 import { useAuthStore } from '@/stores/auth'
 import { renderMarkdown } from '@/utils/markdown'
 import type { Conversation } from '@/types/conversation'
-import type { ChatMessage, Source, SourceSnapshot } from '@/types/chat'
+import type { ChatMessage, KbScope, Source, SourceSnapshot } from '@/types/chat'
 import type { Folder } from '@/types/folder'
 
-const router = useRouter()
 const auth = useAuthStore()
 
 const conversations = ref<Conversation[]>([])
@@ -168,6 +194,10 @@ const input = ref('')
 const sending = ref(false)
 const useKb = ref(true)
 const useWeb = ref(false)
+// 问答检索范围：个人 / 组织 / 个人 + 组织
+const kbScope = ref<KbScope>('personal')
+// 问答使用的组织 id（kbScope 为 org 或 both 时必填）
+const chatOrgId = ref<number | null>(null)
 /** 当前正在流式输出的占位消息 id（只有它才显示「正在思考」） */
 const streamingId = ref<number | null>(null)
 const statusHint = ref('正在思考…')
@@ -179,11 +209,36 @@ async function loadConversations(): Promise<void> {
   conversations.value = data
 }
 
-/** 加载知识库文件夹，供检索范围选择 */
+/** 文件夹选择器占位文案 */
+const folderPlaceholder = computed(() => {
+  if (kbScope.value === 'both') return '个人 + 组织全部知识库'
+  if (kbScope.value === 'org') return '全部组织文件夹'
+  return '全部个人文件夹'
+})
+
+/** 按当前问答范围加载对应空间的文件夹 */
 async function loadFolders(): Promise<void> {
+  if (!useKb.value || kbScope.value === 'both') {
+    folders.value = []
+    folderId.value = null
+    return
+  }
   try {
-    const { data } = await listFolders()
+    let data: Folder[]
+    if (kbScope.value === 'org') {
+      if (chatOrgId.value === null) {
+        folders.value = []
+        return
+      }
+      data = (await listFolders(chatOrgId.value)).data
+    } else {
+      // 显式传 null，强制按个人空间查询（不受全局工作区影响）
+      data = (await listFolders(null)).data
+    }
     folders.value = data
+    if (folderId.value !== null && !data.some((f) => f.id === folderId.value)) {
+      folderId.value = null
+    }
   } catch {
     // 文件夹加载失败不阻塞聊天，下方选择器保持「全部知识库」
   }
@@ -302,12 +357,15 @@ async function handleSend(): Promise<void> {
 
   let conversationId = activeId.value
   try {
+    const requestOrgId = kbScope.value === 'personal' ? null : chatOrgId.value
     for await (const event of streamChat(
       activeId.value,
       text,
       useKb.value,
       folderId.value,
       useWeb.value,
+      useKb.value ? kbScope.value : 'personal',
+      requestOrgId,
     )) {
       if (event.type === 'status') {
         if (event.data.stage === 'retrieving') statusHint.value = '正在检索知识库…'
@@ -348,13 +406,34 @@ async function scrollToBottom(): Promise<void> {
   }
 }
 
-/** 退出登录 */
-function handleLogout(): void {
-  auth.logout()
-  router.push({ name: 'login' })
-}
+// 问答范围或目标组织变化时重新加载文件夹
+watch([kbScope, chatOrgId], () => {
+  folderId.value = null
+  loadFolders()
+})
+
+// 切换全局工作区时同步问答的默认组织范围
+watch(
+  () => auth.currentOrgId,
+  (orgId) => {
+    if (orgId === null) {
+      kbScope.value = 'personal'
+      chatOrgId.value = null
+    } else {
+      kbScope.value = 'org'
+      chatOrgId.value = orgId
+    }
+  },
+)
 
 onMounted(async () => {
+  await auth.ensureContext()
+  if (auth.currentOrgId !== null) {
+    kbScope.value = 'org'
+    chatOrgId.value = auth.currentOrgId
+  } else {
+    chatOrgId.value = auth.organizations[0]?.id ?? null
+  }
   await Promise.all([loadConversations(), loadFolders()])
 })
 </script>
@@ -705,6 +784,14 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   gap: 24px;
+}
+
+.scope-select {
+  width: 140px;
+}
+
+.org-select {
+  width: 150px;
 }
 
 .folder-select {

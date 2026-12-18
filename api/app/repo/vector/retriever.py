@@ -115,6 +115,7 @@ def build_bm25_retriever(
                 "chunk_key": f'{chunk["document_id"]}:{chunk["chunk_index"]}',
                 "document_id": chunk["document_id"],
                 "folder_id": chunk.get("folder_id"),
+                "org_id": chunk.get("org_id") or 0,
                 "chunk_index": chunk["chunk_index"],
                 "filename": chunk["filename"],
                 "sheet_name": chunk.get("sheet_name"),

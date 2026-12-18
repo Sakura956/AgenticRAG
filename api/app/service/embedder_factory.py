@@ -1,8 +1,11 @@
 """共享的 embedder 构建逻辑。
 
-index_service（入库）与 retrieval_service（检索）都需要按同一套规则解析 embedding
-提供方：优先用户默认配置的 embedding 专用字段 → 其次系统默认 embedding（.env）→
-最后降级为确定性伪向量。抽到这里避免两处复制粘贴、后续规则变更只改一处。
+index_service（入库）、retrieval_service（检索）与 rebuild_service（重建）都需要
+按同一套规则解析 embedding 提供方：
+
+- 个人范围（org_id=None）：用户个人默认配置 → 系统默认 → 确定性伪向量；
+- 组织范围（org_id 非空）：组织默认配置 → 系统默认 → 确定性伪向量
+  （不回退到任何成员的个人配置，避免隐式依赖个人 key）。
 """
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,9 +15,9 @@ from app.repo.crypto import decrypt_secret
 from app.repo.repositories.model_config_repo import ModelConfigRepo
 
 
-async def resolve_embedder(db: AsyncSession, user_id: int):
-    """按「用户配置 → 系统默认 → 降级伪向量」三档返回一个 embedder。"""
-    config = await ModelConfigRepo(db).get_default(user_id)
+async def resolve_embedder(db: AsyncSession, user_id: int, org_id: int | None = None):
+    """按「范围默认配置 → 系统默认 → 降级伪向量」三档返回一个 embedder。"""
+    config = await ModelConfigRepo(db).get_default(user_id, org_id)
     if config is not None:
         emb_base_url = config.embedding_base_url or config.base_url
         emb_api_key = config.embedding_api_key_encrypted or config.api_key_encrypted

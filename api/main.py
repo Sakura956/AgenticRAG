@@ -12,6 +12,8 @@ from app.runtime import (
     document_routes,#文档上传、删除、查询 `/documents`
     folder_routes,#知识库文件夹 CRUD `/folders`
     model_config_routes,#LLM/Embedding 模型配置管理 `/model‑configs`
+    notification_routes,#站内通知 `/notifications`
+    organization_routes,#组织、成员与邀请 `/orgs`、`/invites`
 )
 
 #读取`.env`环境变量生成全局配置单例(做了lru_cache缓存，只会读取一次环境配置,来自`app/config/settings.py`)
@@ -39,6 +41,9 @@ app.include_router(folder_routes.router)
 app.include_router(document_routes.router)
 app.include_router(conversation_routes.router)
 app.include_router(chat_routes.router)
+app.include_router(organization_routes.router)
+app.include_router(organization_routes.invites_router)
+app.include_router(notification_routes.router)
 
 
 @app.get("/health", tags=["健康检查"], summary="探活接口")

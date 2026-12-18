@@ -36,6 +36,24 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/views/ModelConfigs.vue'),
     meta: { title: '模型配置', requiresAuth: true },
   },
+  {
+    path: '/organizations',
+    name: 'organizations',
+    component: () => import('@/views/Organization.vue'),
+    meta: { title: '组织管理', requiresAuth: true },
+  },
+  {
+    path: '/profile',
+    name: 'profile',
+    component: () => import('@/views/Profile.vue'),
+    meta: { title: '个人信息', requiresAuth: true },
+  },
+  {
+    path: '/notifications',
+    name: 'notifications',
+    component: () => import('@/views/Notifications.vue'),
+    meta: { title: '通知中心', requiresAuth: true },
+  },
 ]
 
 const router = createRouter({

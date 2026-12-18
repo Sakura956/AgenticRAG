@@ -1,23 +1,20 @@
 <template>
   <div class="page">
     <!-- 顶部栏 -->
-    <header class="page-header">
-      <div class="brand">Agentic RAG 知识库平台</div>
-      <nav class="nav">
-        <router-link class="nav-link" :to="{ name: 'kb' }">知识库</router-link>
-        <router-link class="nav-link" :to="{ name: 'chat' }">对话</router-link>
-        <router-link class="nav-link" :to="{ name: 'model-configs' }">模型配置</router-link>
-      </nav>
-      <div class="header-right">
-        <span class="email">{{ auth.email }}</span>
-        <el-button link type="danger" @click="handleLogout">退出登录</el-button>
-      </div>
-    </header>
+    <AppHeader />
 
     <main class="page-main">
       <div class="toolbar">
-        <h2 class="page-title">模型配置</h2>
-        <el-button type="primary" @click="openCreate">新建配置</el-button>
+        <div class="title-group">
+          <h2 class="page-title">模型配置</h2>
+          <el-tag size="small" :type="auth.currentOrgId !== null ? 'warning' : 'info'">
+            {{ workspaceLabel }}
+          </el-tag>
+          <el-tag v-if="auth.currentOrgId !== null && !canWrite" size="small" type="info">
+            只读
+          </el-tag>
+        </div>
+        <el-button v-if="canWrite" type="primary" @click="openCreate">新建配置</el-button>
       </div>
 
       <!-- 配置列表 -->
@@ -40,7 +37,7 @@
             <el-tag v-if="row.is_default" type="success" size="small">默认</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="220" fixed="right">
+        <el-table-column v-if="canWrite" label="操作" width="220" fixed="right">
           <template #default="{ row }">
             <el-button
               v-if="!row.is_default"
@@ -110,10 +107,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 
+import AppHeader from '@/components/AppHeader.vue'
 import {
   createModelConfig,
   deleteModelConfig,
@@ -123,8 +120,17 @@ import {
 import { useAuthStore } from '@/stores/auth'
 import type { ModelConfig, ModelConfigUpdate } from '@/types/modelConfig'
 
-const router = useRouter()
 const auth = useAuthStore()
+
+/** 当前工作区展示文案 */
+const workspaceLabel = computed(() =>
+  auth.currentOrgId !== null
+    ? `组织：${auth.currentOrganization?.name ?? ''}`
+    : '个人配置',
+)
+
+/** 组织配置仅 owner 可写，成员只读 */
+const canWrite = computed(() => auth.currentOrgId === null || auth.isOrgOwner)
 
 const configs = ref<ModelConfig[]>([])
 const loading = ref(false)
@@ -226,7 +232,7 @@ async function handleSubmit(): Promise<void> {
     if (embeddingChanged) {
       try {
         await ElMessageBox.confirm(
-          '修改 Embedding 模型会导致旧向量失效，保存后系统将自动清空并用新模型重建你的知识库向量。确定继续吗？',
+          '修改 Embedding 模型会导致旧向量失效，保存后系统将自动清空并用新模型重建当前工作区的知识库向量。确定继续吗？',
           '高危操作提醒',
           { type: 'warning', confirmButtonText: '继续', cancelButtonText: '取消' },
         )
@@ -307,13 +313,18 @@ async function handleDelete(row: ModelConfig): Promise<void> {
   await loadConfigs()
 }
 
-/** 退出登录 */
-function handleLogout(): void {
-  auth.logout()
-  router.push({ name: 'login' })
-}
+// 切换工作区时重新加载对应范围的模型配置
+watch(
+  () => auth.currentOrgId,
+  () => {
+    loadConfigs()
+  },
+)
 
-onMounted(loadConfigs)
+onMounted(async () => {
+  await auth.ensureContext()
+  await loadConfigs()
+})
 </script>
 
 <style scoped>
@@ -384,6 +395,12 @@ onMounted(loadConfigs)
 .page-title {
   margin: 0;
   font-size: 18px;
+}
+
+.title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .masked-key {

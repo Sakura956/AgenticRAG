@@ -24,6 +24,7 @@ from app.service.context_builder import (
 from app.service.prompts import REJECT_ANSWER, SYSTEM_PROMPT_RAG, SYSTEM_PROMPT_WEB, is_followup
 from app.service.retrieval_service import RetrievalService
 from app.service.web_search_service import WebSearchService
+from app.types.scope import KnowledgeScope
 
 
 class RagState(TypedDict, total=False):
@@ -54,6 +55,7 @@ def build_rag_graph(
     use_web: bool,
     history: list[BaseMessage],
     rewrite_chain,
+    scopes: list[KnowledgeScope] | None = None,
 ):
     """按请求上下文编译一张状态图。
 
@@ -76,7 +78,11 @@ def build_rag_graph(
     async def retrieve_node(state: RagState) -> dict:
         """知识库双路召回；低相关 / 空结果时标记 rejected，交给条件边分流。"""
         query = state.get("query") or state["question"]
-        outcome = await retrieval.search(user_id, query, folder_id)
+        if scopes:
+            outcome = await retrieval.search(user_id, query, folder_id, scopes=scopes)
+        else:
+            # 兼容旧调用 / 测试替身：未显式指定范围时沿用默认个人范围签名
+            outcome = await retrieval.search(user_id, query, folder_id)
         if outcome.rejected:
             return {
                 "rejected": True,
@@ -186,6 +192,7 @@ async def run_rag_graph(
     use_web: bool,
     history: list[BaseMessage],
     rewrite_chain,
+    scopes: list[KnowledgeScope] | None = None,
 ) -> RagState:
     """非流式执行：返回最终状态（answer / sources / usage）。"""
     graph = build_rag_graph(
@@ -196,6 +203,7 @@ async def run_rag_graph(
         use_web=use_web,
         history=history,
         rewrite_chain=rewrite_chain,
+        scopes=scopes,
     )
     return await graph.ainvoke(
         {

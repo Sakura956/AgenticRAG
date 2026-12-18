@@ -1,18 +1,7 @@
 <template>
   <div class="page">
-    <!-- 顶部栏：品牌 + 导航 + 用户信息 -->
-    <header class="page-header">
-      <div class="brand">Agentic RAG 知识库平台</div>
-      <nav class="nav">
-        <router-link class="nav-link" :to="{ name: 'kb' }">知识库</router-link>
-        <router-link class="nav-link" :to="{ name: 'chat' }">对话</router-link>
-        <router-link class="nav-link" :to="{ name: 'model-configs' }">模型配置</router-link>
-      </nav>
-      <div class="header-right">
-        <span class="email">{{ auth.email }}</span>
-        <el-button link type="danger" @click="handleLogout">退出登录</el-button>
-      </div>
-    </header>
+    <!-- 顶部栏：品牌 + 导航 + 工作区切换 + 通知 + 用户信息 -->
+    <AppHeader />
 
     <main class="page-main">
       <!-- 左侧：文件夹列表 -->
@@ -42,7 +31,7 @@
             <span class="folder-name" :title="folder.description ?? folder.name">
               {{ folder.name }}
             </span>
-            <span class="folder-actions" @click.stop>
+            <span v-if="canManageFolder" class="folder-actions" @click.stop>
               <el-button link type="primary" size="small" @click="openEditFolder(folder)">
                 编辑
               </el-button>
@@ -66,14 +55,19 @@
         />
 
         <div class="toolbar">
-          <h2 class="page-title">{{ currentFolderName }}</h2>
+          <div class="title-group">
+            <h2 class="page-title">{{ currentFolderName }}</h2>
+            <el-tag size="small" :type="isOrgWorkspace ? 'warning' : 'info'">
+              {{ workspaceLabel }}
+            </el-tag>
+          </div>
           <el-upload
             :http-request="handleUpload"
             :show-file-list="false"
             accept=".pdf,.docx,.xlsx,.txt,.md"
             multiple
           >
-            <el-button type="primary">上传文档</el-button>
+            <el-button type="primary">上传到{{ isOrgWorkspace ? '组织' : '个人' }}知识库</el-button>
             <template #tip>
               <span class="upload-tip">支持 PDF / Word / Excel / Markdown / TXT</span>
             </template>
@@ -85,6 +79,15 @@
           <el-table-column label="格式" width="90">
             <template #default="{ row }">
               {{ row.file_ext.toUpperCase().replace('.', '') }}
+            </template>
+          </el-table-column>
+          <el-table-column v-if="isOrgWorkspace" label="上传者" width="140">
+            <template #default="{ row }">
+              <span :title="row.uploader_email || ''">
+                {{ row.uploader_nickname || row.uploader_email || `用户${row.user_id}` }}{{
+                  row.user_id === auth.userId ? '（我）' : ''
+                }}
+              </span>
             </template>
           </el-table-column>
           <el-table-column label="大小" width="110">
@@ -103,12 +106,14 @@
           </el-table-column>
           <el-table-column label="操作" width="160" fixed="right">
             <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="triggerReupload(row)">
-                重新上传
-              </el-button>
-              <el-button link type="danger" size="small" @click="handleDeleteDocument(row)">
-                删除
-              </el-button>
+              <template v-if="canManageDocument(row)">
+                <el-button link type="primary" size="small" @click="triggerReupload(row)">
+                  重新上传
+                </el-button>
+                <el-button link type="danger" size="small" @click="handleDeleteDocument(row)">
+                  删除
+                </el-button>
+              </template>
             </template>
           </el-table-column>
         </el-table>
@@ -144,8 +149,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import {
   ElMessage,
   ElMessageBox,
@@ -154,6 +158,7 @@ import {
   type UploadRequestOptions,
 } from 'element-plus'
 
+import AppHeader from '@/components/AppHeader.vue'
 import {
   createFolder,
   deleteDocument,
@@ -167,7 +172,6 @@ import { useAuthStore } from '@/stores/auth'
 import type { Folder } from '@/types/folder'
 import type { DocumentItem, ParseStatus } from '@/types/document'
 
-const router = useRouter()
 const auth = useAuthStore()
 
 const folders = ref<Folder[]>([])
@@ -197,6 +201,23 @@ const currentFolderName = computed(() => {
   if (selectedFolder.value === null) return '全部文档'
   return folders.value.find((f) => f.id === selectedFolder.value)?.name ?? '文档'
 })
+
+/** 是否处于组织工作区 */
+const isOrgWorkspace = computed(() => auth.currentOrgId !== null)
+
+/** 当前工作区展示文案 */
+const workspaceLabel = computed(() =>
+  isOrgWorkspace.value ? `组织：${auth.currentOrganization?.name ?? ''}` : '个人知识库',
+)
+
+/** 文件夹管理权限：个人空间全部可管理；组织空间仅 owner 可改删 */
+const canManageFolder = computed(() => !isOrgWorkspace.value || auth.isOrgOwner)
+
+/** 文档管理权限：个人自身上传；组织为 owner 或上传者本人 */
+function canManageDocument(doc: DocumentItem): boolean {
+  if (!isOrgWorkspace.value) return true
+  return auth.isOrgOwner || doc.user_id === auth.userId
+}
 
 /** 加载文件夹列表 */
 async function loadFolders(): Promise<void> {
@@ -338,12 +359,6 @@ async function handleReuploadFile(event: Event): Promise<void> {
   }
 }
 
-/** 退出登录 */
-function handleLogout(): void {
-  auth.logout()
-  router.push({ name: 'login' })
-}
-
 /** 状态 → 标签文案 */
 function statusLabel(status: ParseStatus): string {
   switch (status) {
@@ -388,7 +403,18 @@ function formatTime(value: string): string {
   return new Date(value).toLocaleString('zh-CN', { hour12: false })
 }
 
+// 切换工作区时清空选中文件夹并重新加载当前空间数据
+watch(
+  () => auth.currentOrgId,
+  async () => {
+    selectedFolder.value = null
+    await loadFolders()
+    await loadDocuments()
+  },
+)
+
 onMounted(async () => {
+  await auth.ensureContext()
   await loadFolders()
   await loadDocuments()
   // 轮询文档状态，直到 indexed / failed 或页面卸载
@@ -547,6 +573,12 @@ onUnmounted(() => {
 .page-title {
   margin: 0;
   font-size: 18px;
+}
+
+.title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .upload-tip {

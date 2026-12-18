@@ -2,9 +2,18 @@ import http from './http'
 import type { Folder, FolderCreate, FolderUpdate } from '@/types/folder'
 import type { DocumentItem } from '@/types/document'
 
-/** 文件夹列表 */
-export function listFolders() {
-  return http.get<Folder[]>('/folders')
+/**
+ * 文件夹列表。
+ * orgId 不传时跟随全局工作区（拦截器附带 X-Org-Id）；
+ * 传 null 强制个人空间（空请求头），传数字强制指定组织（聊天页按范围选择文件夹时使用）。
+ */
+export function listFolders(orgId?: number | null) {
+  if (orgId === undefined) {
+    return http.get<Folder[]>('/folders')
+  }
+  return http.get<Folder[]>('/folders', {
+    headers: { 'X-Org-Id': orgId === null ? '' : String(orgId) },
+  })
 }
 
 /** 创建文件夹 */

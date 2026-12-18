@@ -21,7 +21,11 @@ async def cleanup_document(ctx: dict, document_id: int) -> None:
         await CleanupService(db).cleanup_document(document_id)
 
 
-async def rebuild_embeddings(ctx: dict, user_id: int) -> None:
-    """embedding 配置变更后，用新模型重建该用户的全部向量。"""
+async def rebuild_embeddings(
+    ctx: dict, user_id: int | None = None, org_id: int | None = None
+) -> None:
+    """embedding 配置变更后，用新模型重建个人 / 组织范围的全部向量。"""
     async with SessionLocal() as db:
-        await RebuildService(db).rebuild_user_embeddings(user_id)
+        await RebuildService(db).rebuild_scope_embeddings(
+            user_id=user_id, org_id=org_id
+        )

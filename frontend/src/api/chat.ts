@@ -4,6 +4,7 @@ import type { Conversation } from '@/types/conversation'
 import type {
   ChatMessage,
   ChatReply,
+  KbScope,
   StreamEvent,
   StreamEventData,
   StreamEventType,
@@ -39,6 +40,8 @@ export function sendMessage(
   useKb = false,
   folderId: number | null = null,
   useWeb = false,
+  kbScope: KbScope = 'personal',
+  orgId: number | null = null,
 ) {
   return http.post<ChatReply>('/chat', {
     conversation_id: conversationId,
@@ -46,6 +49,8 @@ export function sendMessage(
     use_kb: useKb,
     use_web: useWeb,
     folder_id: folderId,
+    kb_scope: kbScope,
+    org_id: orgId,
   })
 }
 
@@ -79,6 +84,8 @@ export async function* streamChat(
   useKb = false,
   folderId: number | null = null,
   useWeb = false,
+  kbScope: KbScope = 'personal',
+  orgId: number | null = null,
   signal?: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
   const auth = useAuthStore()
@@ -94,6 +101,8 @@ export async function* streamChat(
       use_kb: useKb,
       use_web: useWeb,
       folder_id: folderId,
+      kb_scope: kbScope,
+      org_id: orgId,
     }),
     signal,
   })

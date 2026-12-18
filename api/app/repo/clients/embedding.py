@@ -3,6 +3,7 @@
 生产路径走 OpenAI 兼容接口（复用用户在 model_configs 配置的 base_url / api_key / 模型名）；
 当用户尚未配置（缺 base_url / api_key / 模型名）时，降级为确定性的伪向量，
 保证无 key 环境下整条入库管线仍可跑通、Chroma count 仍会增加，方便本地联调验证。
+业务内部优先使用自研 Embedder 协议；只有对接 LangChain 组件（ChromaLangChainVectorStore、Retriever）的时候，才包装成 LangChainEmbeddings 适配器
 """
 import asyncio
 import hashlib
@@ -18,7 +19,7 @@ logger = logging.getLogger(__name__)
 # 降级伪向量的维度（与真实 embedding 无关，仅供本地验证流程）
 _FALLBACK_DIM = 384
 
-
+# 自研 Embedder 协议：文本列表 → 向量列表。只定义异步接口：入参字符串列表，返回等长二维浮点向量列表
 class Embedder(Protocol):
     """embedding 抽象：文本列表 → 向量列表。"""
 

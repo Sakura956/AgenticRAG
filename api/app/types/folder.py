@@ -1,5 +1,6 @@
 """文件夹相关的请求 / 响应模型。"""
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -25,6 +26,12 @@ class FolderResponse(BaseModel):
     """文件夹响应体。"""
 
     id: int
+    # 创建者 user_id（个人空间即所有者）
+    user_id: int = 0
+    # 归属组织 id：None 表示个人文件夹
+    org_id: int | None = None
+    # 归属范围：personal / org
+    scope: Literal["personal", "org"] = "personal"
     name: str
     description: str | None
     created_at: datetime

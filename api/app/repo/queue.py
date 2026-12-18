@@ -31,7 +31,12 @@ async def enqueue_cleanup_document(document_id: int) -> None:
     await pool.enqueue_job("cleanup_document", document_id)
 
 
-async def enqueue_rebuild_embeddings(user_id: int) -> None:
-    """投递「按新 embedding 配置重建用户全部向量」后台任务。"""
+async def enqueue_rebuild_embeddings(
+    user_id: int | None = None, org_id: int | None = None
+) -> None:
+    """投递「按新 embedding 配置重建指定范围全部向量」后台任务。
+
+    user_id / org_id 二选一：提供 org_id 表示组织范围，否则为个人范围。
+    """
     pool = await get_arq_pool()
-    await pool.enqueue_job("rebuild_embeddings", user_id)
+    await pool.enqueue_job("rebuild_embeddings", user_id, org_id)

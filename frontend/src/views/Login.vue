@@ -47,6 +47,13 @@
             <el-form-item label="邮箱" prop="email">
               <el-input v-model="registerForm.email" placeholder="请输入邮箱" />
             </el-form-item>
+            <el-form-item label="昵称" prop="nickname">
+              <el-input
+                v-model="registerForm.nickname"
+                maxlength="50"
+                placeholder="选填，不填默认使用邮箱前缀"
+              />
+            </el-form-item>
             <el-form-item label="密码" prop="password">
               <el-input
                 v-model="registerForm.password"
@@ -62,6 +69,19 @@
                 show-password
                 placeholder="再次输入密码"
               />
+            </el-form-item>
+            <el-form-item label="账号类型" prop="account_type">
+              <el-radio-group v-model="registerForm.account_type">
+                <el-radio value="personal">个人账号</el-radio>
+                <el-radio value="organization">创建组织账号</el-radio>
+              </el-radio-group>
+            </el-form-item>
+            <el-form-item
+              v-if="registerForm.account_type === 'organization'"
+              label="组织名称"
+              prop="org_name"
+            >
+              <el-input v-model="registerForm.org_name" placeholder="请输入组织名称" maxlength="100" />
             </el-form-item>
             <el-button
               type="primary"
@@ -105,8 +125,11 @@ const loginForm = reactive({
 /** 注册表单数据 */
 const registerForm = reactive({
   email: '',
+  nickname: '',
   password: '',
   confirmPassword: '',
+  account_type: 'personal' as 'personal' | 'organization',
+  org_name: '',
 })
 
 /** 登录校验规则 */
@@ -134,6 +157,18 @@ const registerRules: FormRules = {
       validator: (_rule, value: string, callback) => {
         if (value !== registerForm.password) {
           callback(new Error('两次输入的密码不一致'))
+        } else {
+          callback()
+        }
+      },
+      trigger: 'blur',
+    },
+  ],
+  org_name: [
+    {
+      validator: (_rule, value: string, callback) => {
+        if (registerForm.account_type === 'organization' && !value.trim()) {
+          callback(new Error('请输入组织名称'))
         } else {
           callback()
         }
@@ -173,16 +208,23 @@ async function handleRegister(): Promise<void> {
 
   loading.value = true
   try {
+    const isOrg = registerForm.account_type === 'organization'
     await register({
       email: registerForm.email,
       password: registerForm.password,
+      nickname: registerForm.nickname.trim() || null,
+      account_type: registerForm.account_type,
+      org_name: isOrg ? registerForm.org_name.trim() : null,
     })
-    ElMessage.success('注册成功，请登录')
+    ElMessage.success(isOrg ? '注册成功，组织已创建，请登录' : '注册成功，请登录')
     // 切回登录页并回填邮箱，方便直接登录
     loginForm.email = registerForm.email
     loginForm.password = ''
     registerForm.password = ''
     registerForm.confirmPassword = ''
+    registerForm.nickname = ''
+    registerForm.org_name = ''
+    registerForm.account_type = 'personal'
     activeTab.value = 'login'
   } finally {
     loading.value = false

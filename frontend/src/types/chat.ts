@@ -1,6 +1,9 @@
 /** 消息角色：human / ai / system */
 export type MessageRole = 'human' | 'ai' | 'system'
 
+/** 知识库检索范围：个人 / 组织 / 个人+组织 */
+export type KbScope = 'personal' | 'org' | 'both'
+
 /** 落库的来源快照：编号字符串 → 精简来源（历史消息用） */
 export type SourceSnapshot = Record<string, Omit<Source, 'index'>>
 
@@ -28,6 +31,9 @@ export interface Source {
   excerpt: string
   score?: number | null
   url?: string | null
+  /** 来源范围：个人知识库 / 组织知识库 */
+  scope?: 'personal' | 'org'
+  org_id?: number | null
 }
 
 /** 对话返回体 */
