@@ -1,0 +1,2 @@
+# Shell 脚本统一使用 LF 换行，避免在 Windows 上编辑后被 scp 到 Linux 服务器执行时报错
+*.sh text eol=lf

@@ -11,7 +11,9 @@
 # 约定：
 #   - 仓库位于 APP_DIR（默认 /opt/agent-rag），服务器上只拉配置，不做任何编译；
 #   - 敏感配置放在 APP_DIR/.env（compose 变量插值用），权限 600；
-#   - 上次成功部署的镜像 tag 记录在 APP_DIR/.deployed_tag，用于失败回滚。
+#   - 上次成功部署的镜像 tag 记录在 APP_DIR/.deployed_tag，用于失败回滚；
+#   - 境内服务器直连 ghcr.io 拉取大镜像较慢，支持 IMAGE_MIRRORS 镜像加速地址兜底
+#     （默认 ghcr.m.daocloud.io 与 ghcr.nju.edu.cn，可通过环境变量覆盖，留空则禁用）。
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/agent-rag}"
@@ -20,6 +22,16 @@ ENV_FILE="${APP_DIR}/.env"
 TAG_FILE="${APP_DIR}/.deployed_tag"
 NEW_TAG="${1:-}"
 WEB_PORT="${2:-80}"
+
+# 读取 .env 中的 REGISTRY（与 compose 的 ${REGISTRY:-ghcr.io/sakura956} 保持一致）
+IMAGE_REGISTRY="${REGISTRY:-$(grep -E '^REGISTRY=' "${ENV_FILE}" 2>/dev/null | tail -1 | cut -d= -f2- || true)}"
+IMAGE_REGISTRY="${IMAGE_REGISTRY:-ghcr.io/sakura956}"
+# 官方源单次拉取超时（秒）；境内服务器直连 ghcr.io 常只有几十 KB/s，超时后切换加速地址
+PULL_TIMEOUT="${PULL_TIMEOUT:-120}"
+# 加速地址单次拉取超时（秒）；后端镜像约 700MB，需留足下载时间
+MIRROR_PULL_TIMEOUT="${MIRROR_PULL_TIMEOUT:-1200}"
+# GHCR 镜像加速地址列表（空格分隔；NJU 镜像站支持 ghcr.io 代理，DaoCloud 仅支持白名单镜像）
+IMAGE_MIRRORS="${IMAGE_MIRRORS:-ghcr.nju.edu.cn}"
 
 if [ -z "${NEW_TAG}" ]; then
   echo "用法: $0 <image-tag> [web-port]" >&2
@@ -51,9 +63,40 @@ PREV_TAG="$(cat "${TAG_FILE}" 2>/dev/null || true)"
 # 导出 IMAGE_TAG 供 docker compose 变量插值使用（覆盖 .env 中的同名项）
 export IMAGE_TAG="${NEW_TAG}"
 
-# 1. 拉取本次发布镜像；失败直接退出，不影响正在运行的旧容器
-echo "[deploy] 拉取镜像: ${NEW_TAG}"
-compose pull api worker web
+# 拉取单个镜像：本地已有该 tag 直接复用；否则先尝试官方源（带超时），
+# 失败或超时后依次尝试镜像加速地址，拉取成功后重新打回官方镜像名供 compose 使用
+pull_image() {
+  local name="$1"
+  local target="${IMAGE_REGISTRY}/${name}:${NEW_TAG}"
+  if docker image inspect "${target}" >/dev/null 2>&1; then
+    echo "[deploy] 本地已存在镜像，跳过拉取: ${target}"
+    return 0
+  fi
+  echo "[deploy] 拉取镜像: ${target}"
+  if timeout "${PULL_TIMEOUT}" docker pull "${target}"; then
+    return 0
+  fi
+  # 仅 GHCR 走加速地址；改用阿里云 ACR 时直接失败，避免错误映射仓库地址
+  if [[ "${IMAGE_REGISTRY}" == ghcr.io/* ]] && [ -n "${IMAGE_MIRRORS}" ]; then
+    local ns="${IMAGE_REGISTRY#ghcr.io/}"
+    local mirror
+    for mirror in ${IMAGE_MIRRORS}; do
+      local mirrored="${mirror}/${ns}/${name}:${NEW_TAG}"
+      echo "[deploy] 官方源拉取失败或超时，尝试加速地址: ${mirrored}"
+      if timeout "${MIRROR_PULL_TIMEOUT}" docker pull "${mirrored}"; then
+        # 重新打回官方镜像名，保证 compose 文件无需感知加速地址
+        docker tag "${mirrored}" "${target}"
+        return 0
+      fi
+    done
+  fi
+  echo "[deploy] 镜像拉取失败: ${target}" >&2
+  return 1
+}
+
+# 1. 拉取本次发布镜像（api 与 worker 共用同一镜像）；失败直接退出，不影响正在运行的旧容器
+pull_image agentic-rag-api
+pull_image agentic-rag-web
 
 # 2. 确保 MySQL / Redis 处于运行且健康状态（已在运行则不会重建）
 compose up -d mysql redis --wait
