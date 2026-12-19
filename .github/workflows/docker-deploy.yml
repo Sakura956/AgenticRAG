@@ -110,4 +110,8 @@ jobs:
           key: ${{ secrets.DEPLOY_SSH_KEY }}
           # 将 IMAGE_TAG 透传给远程脚本
           envs: IMAGE_TAG
+          # 服务器拉取 GHCR 镜像较慢（后端镜像约 700MB），默认 10 分钟容易超时
+          command_timeout: 45m
+          # 脚本任一步骤失败立即终止并让 Action 失败，避免假成功
+          script_stop: true
           script: bash /opt/agent-rag/scripts/docker_deploy.sh "$IMAGE_TAG"

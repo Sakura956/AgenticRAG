@@ -420,6 +420,7 @@ docker run --rm \
 |---|---|
 | 部署脚本报 `permission denied ... docker.sock` | `deploy` 未加入 `docker` 组或未重新登录，执行 `sudo usermod -aG docker deploy` 后重新 SSH |
 | `docker compose pull` 超时 / TLS 错误 | 服务器访问 GHCR 不稳定，切换 ACR（第 5.4 节）或配置镜像加速 |
+| GitHub Actions 部署步骤报 `Run Command Timeout` | `appleboy/ssh-action` 默认 10 分钟命令超时，后端镜像约 700MB 从 GHCR 拉取较慢会触发；workflow 已将 `command_timeout` 调大至 45m。若仍超时，切换 ACR（第 5.4 节）或先在服务器手动 `docker compose pull` 预热镜像 |
 | 发版后访问出现 502 | api 重建后 Nginx 仍缓存旧 IP；部署脚本已通过 `--force-recreate web` 处理，手动操作时也要重建 web 或用 `docker compose restart web` |
 | SSE 回答一次性吐出 / 长时间无响应 | 检查 `frontend/nginx.conf` 的 `proxy_buffering off` 与 `proxy_read_timeout`，确认走的是容器内 Nginx |
 | 上传大文件失败 | 默认上限 20MB（后端 `MAX_UPLOAD_SIZE`）与 25m（Nginx `client_max_body_size`），确认两处同时调整并重建 web |
