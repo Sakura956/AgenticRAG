@@ -34,6 +34,19 @@
 
       <!-- 右侧：聊天区 -->
       <section class="chat-panel">
+        <div v-if="showDefaultModelBar" class="quota-bar" :class="{ danger: defaultModelBlocked }">
+          <span class="quota-text">{{ defaultModelQuotaText }}</span>
+          <el-button
+            v-if="defaultModelBlocked"
+            link
+            type="primary"
+            size="small"
+            @click="goModelConfigs"
+          >
+            去「模型配置」
+          </el-button>
+        </div>
+
         <div class="message-list" ref="messageList" @click="handleSourceClick">
           <el-empty v-if="messages.length === 0" description="开始新的对话吧" />
           <div
@@ -172,18 +185,25 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import AppHeader from '@/components/AppHeader.vue'
 import { deleteConversation, listConversations, listMessages, streamChat } from '@/api/chat'
+import { getDefaultModelStatus } from '@/api/defaultModel'
 import { listFolders } from '@/api/kb'
 import { useAuthStore } from '@/stores/auth'
 import { renderMarkdown } from '@/utils/markdown'
 import type { Conversation } from '@/types/conversation'
 import type { ChatMessage, KbScope, Source, SourceSnapshot } from '@/types/chat'
+import type { DefaultModelStatus } from '@/types/defaultModel'
 import type { Folder } from '@/types/folder'
 
 const auth = useAuthStore()
+const router = useRouter()
+
+/** 当前用户默认模型额度状态（用于顶部轻量提示条） */
+const defaultModelStatus = ref<DefaultModelStatus | null>(null)
 
 const conversations = ref<Conversation[]>([])
 const messages = ref<ChatMessage[]>([])
@@ -207,6 +227,53 @@ const messageList = ref<HTMLElement>()
 async function loadConversations(): Promise<void> {
   const { data } = await listConversations()
   conversations.value = data
+}
+
+/** 仅当已配置系统默认模型且当前用户没有个人默认配置时展示提示条 */
+const showDefaultModelBar = computed(() => {
+  const status = defaultModelStatus.value
+  return Boolean(status && status.configured && status.using_default)
+})
+
+const defaultModelBlocked = computed(() => {
+  const status = defaultModelStatus.value
+  return Boolean(status && !status.exempt && status.blocked)
+})
+
+const defaultModelQuotaText = computed(() => {
+  const status = defaultModelStatus.value
+  if (!status) return ''
+  if (status.exempt) {
+    return `当前使用系统默认模型：${status.model_name}（系统管理员不受额度限制）`
+  }
+  if (status.blocked) {
+    const allZero =
+      status.daily.limit === 0 &&
+      status.monthly.limit === 0 &&
+      status.total.limit === 0
+    if (allZero) {
+      return '管理员尚未为你开通系统默认模型额度，请使用自己的模型配置或联系管理员'
+    }
+    return status.blocked_reason ?? '默认模型额度已用完，请使用自己的模型配置继续对话'
+  }
+  const format = (value: number | null) =>
+    value === null ? '不限制' : value.toLocaleString('zh-CN')
+  return `当前使用系统默认模型：${status.model_name}，今日剩余 ${format(status.daily.remaining)} tokens（本月剩余 ${format(status.monthly.remaining)} tokens）`
+})
+
+/** 拉取默认模型额度状态（失败不阻塞对话） */
+async function loadDefaultModelStatus(): Promise<void> {
+  try {
+    const { data } = await getDefaultModelStatus()
+    defaultModelStatus.value = data
+  } catch {
+    // 提示条仅作展示，接口异常不影响对话
+  }
+}
+
+/** 跳转到模型配置页，引导用户配置自己的模型 */
+function goModelConfigs(): void {
+  router.push({ name: 'model-configs' })
 }
 
 /** 文件夹选择器占位文案 */
@@ -380,8 +447,12 @@ async function handleSend(): Promise<void> {
         await scrollToBottom()
       } else if (event.type === 'done') {
         conversationId = event.data.conversation_id ?? conversationId
+        // 用量 / 额度可能发生变化，刷新提示条余量
+        void loadDefaultModelStatus()
       } else if (event.type === 'error') {
         ElMessage.error(event.data.message ?? '流式生成失败')
+        // 额度耗尽等错误后刷新状态，及时展示拦截提示
+        void loadDefaultModelStatus()
       }
     }
   } catch (error) {
@@ -434,7 +505,7 @@ onMounted(async () => {
   } else {
     chatOrgId.value = auth.organizations[0]?.id ?? null
   }
-  await Promise.all([loadConversations(), loadFolders()])
+  await Promise.all([loadConversations(), loadFolders(), loadDefaultModelStatus()])
 })
 </script>
 
@@ -576,6 +647,29 @@ onMounted(async () => {
   flex-direction: column;
   min-width: 0;
   overflow: hidden;
+}
+
+.quota-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  border-bottom: 1px solid #ebeef5;
+  background-color: #fdf6ec;
+  color: #b88230;
+  font-size: 13px;
+}
+
+.quota-bar.danger {
+  background-color: #fef0f0;
+  color: #f56c6c;
+}
+
+.quota-text {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
 }
 
 .message-list {

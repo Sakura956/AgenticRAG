@@ -58,12 +58,27 @@ class Source(BaseModel):
     org_id: int | None = Field(default=None, description="来源所属组织 id（个人来源为空）")
 
 
+class QuotaSnapshot(BaseModel):
+    """对话返回的默认模型剩余额度摘要（仅实际使用系统默认模型时返回）。"""
+
+    daily_remaining: int | None = None
+    monthly_remaining: int | None = None
+    total_remaining: int | None = None
+    blocked: bool = False
+
+
 class ChatResponse(BaseModel):
     """对话返回体：服务端落库的会话 id + 助手回复 + 引用溯源（RAG 路径才返回）。"""
 
     conversation_id: int
     reply: str
     sources: list[Source] | None = Field(default=None, description="引用溯源列表（非知识库路径为 None）")
+    model_source: str | None = Field(
+        default=None, description="本轮使用的模型来源：personal / org / system_default"
+    )
+    quota: QuotaSnapshot | None = Field(
+        default=None, description="系统默认模型剩余额度摘要（无则 None）"
+    )
 
 
 class ChatMessageResponse(BaseModel):

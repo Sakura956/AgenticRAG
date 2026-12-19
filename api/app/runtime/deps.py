@@ -51,6 +51,9 @@ async def get_current_admin(
 # 系统管理员依赖：管理后台路由用 `admin: AdminDep`
 AdminDep = Annotated[UserResponse, Depends(get_current_admin)]
 
+# 当前登录用户依赖：用户端路由用 `user: CurrentUserDep`
+CurrentUserDep = Annotated[UserResponse, Depends(get_current_user)]
+
 
 async def get_workspace_context(
     db: DBSession,

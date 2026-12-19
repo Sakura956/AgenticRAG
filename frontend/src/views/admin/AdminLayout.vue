@@ -7,6 +7,7 @@
         <el-menu-item index="/admin/overview">系统概览</el-menu-item>
         <el-menu-item index="/admin/users">用户管理</el-menu-item>
         <el-menu-item index="/admin/organizations">组织管理</el-menu-item>
+        <el-menu-item index="/admin/default-model">默认模型与额度</el-menu-item>
       </el-menu>
     </aside>
 

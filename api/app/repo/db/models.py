@@ -5,12 +5,13 @@
 - 软删除用 is_deleted，值为 False（0，正常）/ True（1，已删除）。
 - 删除一律 UPDATE ... SET is_deleted = 1，查询默认过滤 is_deleted = 0。
 """
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
     Computed,
+    Date,
     DateTime,
     Index,
     Integer,
@@ -414,4 +415,194 @@ class ChatMessage(Base, TimestampMixin):
     # 软删除标记
     is_deleted: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default="0", nullable=False
+    )
+
+
+class SystemDefaultModel(Base, TimestampMixin):
+    """系统全局默认大模型配置（单行表，固定 id=1）。
+
+    管理员在后台「默认模型与额度」页维护；api_key 加密存储，接口只返回脱敏值。
+    """
+
+    __tablename__ = "system_default_models"
+
+    # 主键固定为 1（单行配置）
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # OpenAI 兼容接口地址
+    base_url: Mapped[str] = mapped_column(String(512), nullable=False)
+    # Chat 模型名
+    model_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    # Fernet 加密后的 API Key，永不落明文
+    api_key_encrypted: Mapped[str] = mapped_column(String(1024), nullable=False)
+    # 最后修改的管理员 user_id
+    updated_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class SystemQuotaPolicy(Base, TimestampMixin):
+    """全局默认额度策略（单行表，固定 id=1）。
+
+    三项初始值均为 0：默认禁止普通用户使用系统默认模型，只有管理员设置后才能使用。
+    """
+
+    __tablename__ = "system_quota_policies"
+
+    # 主键固定为 1（单行配置）
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # 每日限额：NULL 表示不限制
+    daily_limit_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # 每月限额：NULL 表示不限制
+    monthly_limit_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # 通用总额度：NULL 表示不限制
+    total_limit_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # 最后修改的管理员 user_id
+    updated_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class UserQuotaPolicy(Base, TimestampMixin):
+    """用户自定义额度：行存在即整体覆盖全局默认策略，删除即恢复跟随全局。"""
+
+    __tablename__ = "user_quota_policies"
+    __table_args__ = (
+        # 每个用户最多一条自定义额度策略
+        Index("uq_user_quota_policies_user", "user_id", unique=True),
+    )
+
+    # 主键，自增
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    # 用户 id
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    # 自定义每日限额：NULL 表示不限制
+    daily_limit_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # 自定义每月限额：NULL 表示不限制
+    monthly_limit_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # 自定义通用总额度：NULL 表示不限制
+    total_limit_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # 最后修改的管理员 user_id
+    updated_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class ModelUsageLog(Base):
+    """默认模型用量流水：每轮实际消耗系统默认模型的 token 明细。"""
+
+    __tablename__ = "model_usage_logs"
+    __table_args__ = (
+        # 后台按日期查询用量流水
+        Index("ix_usage_user_date", "user_id", "stat_date"),
+        # 后台按月查询用量流水
+        Index("ix_usage_user_month", "user_id", "stat_month"),
+        # 后台排查 / 未来按时间报表
+        Index("ix_usage_created_at", "created_at"),
+        # 后台按用户筛选未回滚流水
+        Index("ix_usage_user_rolled", "user_id", "is_rolled_back"),
+    )
+
+    # 主键，自增
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    # 消费用户 id
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    # 模型来源（本期固定 system_default，预留未来其他来源）
+    model_source: Mapped[str] = mapped_column(
+        String(32), default="system_default", server_default="system_default", nullable=False
+    )
+    # 当次使用的模型名（便于排查）
+    model_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # 关联会话 id（若已创建）
+    conversation_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 请求模式：stream / sync
+    request_mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    # 输入 token 合计
+    prompt_tokens: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    # 输出 token 合计
+    completion_tokens: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    # 合计 token
+    total_tokens: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    # 是否包含兜底估算值
+    is_estimated: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
+    )
+    # 记账日期（Asia/Shanghai）
+    stat_date: Mapped[date] = mapped_column(Date, nullable=False)
+    # 记账月份 YYYY-MM（Asia/Shanghai）
+    stat_month: Mapped[str] = mapped_column(String(7), nullable=False)
+    # 是否已被管理员回滚
+    is_rolled_back: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="0", nullable=False
+    )
+    # 回滚时间
+    rolled_back_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # 执行回滚的管理员 user_id
+    rolled_back_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 记账时间
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), nullable=False
+    )
+
+
+class UserQuotaUsage(Base, TimestampMixin):
+    """用户已用量计数器：按用户一行，额度校验与展示的实时数据源。"""
+
+    __tablename__ = "user_quota_usages"
+
+    # 用户 id（主键，每用户一行）
+    user_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # 当前统计日已用 token
+    daily_used_tokens: Mapped[int] = mapped_column(
+        BigInteger, default=0, server_default="0", nullable=False
+    )
+    # 该日用量所属日期（Asia/Shanghai）
+    daily_period: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # 当前统计月已用 token
+    monthly_used_tokens: Mapped[int] = mapped_column(
+        BigInteger, default=0, server_default="0", nullable=False
+    )
+    # 该月用量所属月份 YYYY-MM
+    monthly_period: Mapped[str | None] = mapped_column(String(7), nullable=True)
+    # 累计已用 token
+    total_used_tokens: Mapped[int] = mapped_column(
+        BigInteger, default=0, server_default="0", nullable=False
+    )
+
+
+class QuotaAdjustmentLog(Base):
+    """额度调整流水 / 审计：赠送 / 充值 / 清零 / 回滚均写入，仅追加不可改删。"""
+
+    __tablename__ = "quota_adjustment_logs"
+    __table_args__ = (
+        # 按用户查调整记录
+        Index("ix_adjust_user_created", "user_id", "created_at"),
+        # 按管理员审计
+        Index("ix_adjust_operator_created", "operator_id", "created_at"),
+        # 按操作类型统计
+        Index("ix_adjust_action_created", "action", "created_at"),
+    )
+
+    # 主键，自增
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    # 被操作用户 id
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    # 执行操作的管理员 user_id
+    operator_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    # 操作类型：grant 赠送 / recharge 充值 / reset 清零 / rollback 回滚
+    action: Mapped[str] = mapped_column(String(20), nullable=False)
+    # 本次涉及的 token 数量
+    tokens: Mapped[int] = mapped_column(
+        BigInteger, default=0, server_default="0", nullable=False
+    )
+    # 回滚操作对应的 model_usage_logs.id
+    target_usage_log_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # 清零范围：daily / monthly / total / all
+    scope: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # 管理员备注
+    remark: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # 操作前后快照
+    detail: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # 操作时间
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), nullable=False
     )

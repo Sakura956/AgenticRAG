@@ -21,7 +21,14 @@ from app.service.context_builder import (
     build_kb_sources_and_context,
     build_web_sources_and_context,
 )
-from app.service.prompts import REJECT_ANSWER, SYSTEM_PROMPT_RAG, SYSTEM_PROMPT_WEB, is_followup
+from app.service.prompts import (
+    REJECT_ANSWER,
+    REWRITE_SYSTEM,
+    SYSTEM_PROMPT_RAG,
+    SYSTEM_PROMPT_WEB,
+    is_followup,
+)
+from app.service.quota_service import UsageCollector, messages_text
 from app.service.retrieval_service import RetrievalService
 from app.service.web_search_service import WebSearchService
 from app.types.scope import KnowledgeScope
@@ -44,6 +51,7 @@ class RagState(TypedDict, total=False):
     source_mode: str              # "kb" | "web"
     answer: str
     usage: dict | None
+    rewrite_usage: dict | None
 
 
 def build_rag_graph(
@@ -56,11 +64,14 @@ def build_rag_graph(
     history: list[BaseMessage],
     rewrite_chain,
     scopes: list[KnowledgeScope] | None = None,
+    usage_collector: UsageCollector | None = None,
 ):
     """按请求上下文编译一张状态图。
 
     每次请求重新 ``compile()`` 的成本可以忽略；好处是 user_id / folder_id /
     history 全部通过闭包注入，不存在跨请求串租户的风险。
+    usage_collector 非空时（仅系统默认模型且非管理员）节点会把本轮改写 / 生成
+    调用的 usage（或兜底估算）上报给它用于计量。
     """
     llm = chat_client.as_runnable()
 
@@ -68,12 +79,24 @@ def build_rag_graph(
         """只在「指代不明的追问」时调用 LLM 改写，避免无谓调用。"""
         question = state["question"]
         query = question
+        rewrite_usage = None
         if state.get("history") and is_followup(question):
             rewritten = await rewrite_chain.ainvoke(
                 {"history": state["history"], "question": question}
             )
-            query = (rewritten or question).strip() or question
-        return {"query": query}
+            if isinstance(rewritten, str):
+                text = rewritten
+            else:
+                text = content_to_text(getattr(rewritten, "content", rewritten))
+                rewrite_usage = usage_to_dict(rewritten)
+            query = (text or question).strip() or question
+            if usage_collector is not None:
+                prompt_text = "\n".join(
+                    [REWRITE_SYSTEM, messages_text(list(state.get("history") or []))]
+                    + [question]
+                )
+                usage_collector.add(rewrite_usage, prompt_text, text or "")
+        return {"query": query, "rewrite_usage": rewrite_usage}
 
     async def retrieve_node(state: RagState) -> dict:
         """知识库双路召回；低相关 / 空结果时标记 rejected，交给条件边分流。"""
@@ -137,13 +160,19 @@ def build_rag_graph(
         # 模式才能捕获到 token 并转发给 SSE。节点自身仍返回完整答案。
         parts: list[str] = []
         usage = None
-        async for chunk in llm.bind(temperature=0.5).astream(messages):
-            text = content_to_text(chunk.content)
-            if text:
-                parts.append(text)
-            chunk_usage = usage_to_dict(chunk)
-            if chunk_usage is not None:
-                usage = chunk_usage
+        prompt_text = messages_text(messages)
+        try:
+            async for chunk in llm.bind(temperature=0.5).astream(messages):
+                text = content_to_text(chunk.content)
+                if text:
+                    parts.append(text)
+                chunk_usage = usage_to_dict(chunk)
+                if chunk_usage is not None:
+                    usage = chunk_usage
+        finally:
+            # 正常结束、异常或客户端断开都上报一次：有真实 usage 用真实值，否则按已生成文本估算
+            if usage_collector is not None:
+                usage_collector.add(usage, prompt_text, "".join(parts))
 
         return {"answer": "".join(parts), "usage": usage}
 
@@ -193,6 +222,7 @@ async def run_rag_graph(
     history: list[BaseMessage],
     rewrite_chain,
     scopes: list[KnowledgeScope] | None = None,
+    usage_collector: UsageCollector | None = None,
 ) -> RagState:
     """非流式执行：返回最终状态（answer / sources / usage）。"""
     graph = build_rag_graph(
@@ -204,6 +234,7 @@ async def run_rag_graph(
         history=history,
         rewrite_chain=rewrite_chain,
         scopes=scopes,
+        usage_collector=usage_collector,
     )
     return await graph.ainvoke(
         {
