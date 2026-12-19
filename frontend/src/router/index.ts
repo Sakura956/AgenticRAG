@@ -82,6 +82,12 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/admin/AdminOrganizations.vue'),
         meta: { title: '组织管理', requiresAuth: true, requiresAdmin: true },
       },
+      {
+        path: 'default-model',
+        name: 'admin-default-model',
+        component: () => import('@/views/admin/AdminDefaultModel.vue'),
+        meta: { title: '默认模型与额度', requiresAuth: true, requiresAdmin: true },
+      },
     ],
   },
 ]

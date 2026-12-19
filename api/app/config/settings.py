@@ -67,14 +67,17 @@ class Settings(BaseSettings):
     # 联网搜索请求超时（秒），避免外部服务卡住 SSE 流
     WEB_SEARCH_TIMEOUT: float = 15.0
 
-    # -- 系统默认模型（无用户自定义配置时的全局兜底）-----------------------
-    # 默认 Chat 模型（OpenAI 兼容），当前指向 DeepSeek
+    # -- 系统默认模型（已废弃的 .env 兜底，字段保留避免旧 .env 启动报错）------
+    # 对话链路已不再读取这三个字段；全局默认模型改由系统管理后台
+    # 「默认模型与额度」页配置（system_default_models 表，api_key 加密落库）。
     DEFAULT_LLM_BASE_URL: str = "https://api.deepseek.com"
     DEFAULT_LLM_API_KEY: str = ""
     DEFAULT_LLM_MODEL: str = "deepseek-chat"
     # 流式对话是否请求 token 用量（OpenAI 的 stream_options.include_usage）。
     # 部分 OpenAI 兼容服务不支持该参数并返回 400，遇到时可设为 false。
     LLM_STREAM_USAGE: bool = True
+    # 默认模型额度统计时区（自然日 / 自然月切分与前端重置时间展示）
+    QUOTA_TIMEZONE: str = "Asia/Shanghai"
     # 默认 Embedding 模型（OpenAI 兼容），当前指向火山方舟 Doubao
     DEFAULT_EMBEDDING_BASE_URL: str = "https://ark.cn-beijing.volces.com/api/v3"
     DEFAULT_EMBEDDING_API_KEY: str = ""

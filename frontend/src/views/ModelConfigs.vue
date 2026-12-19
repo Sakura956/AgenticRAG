@@ -4,6 +4,8 @@
     <AppHeader />
 
     <main class="page-main">
+      <DefaultModelQuotaCard ref="quotaCardRef" @create="openCreate" />
+
       <div class="toolbar">
         <div class="title-group">
           <h2 class="page-title">模型配置</h2>
@@ -111,6 +113,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus'
 
 import AppHeader from '@/components/AppHeader.vue'
+import DefaultModelQuotaCard from '@/components/DefaultModelQuotaCard.vue'
 import {
   createModelConfig,
   deleteModelConfig,
@@ -132,6 +135,7 @@ const workspaceLabel = computed(() =>
 /** 组织配置仅 owner 可写，成员只读 */
 const canWrite = computed(() => auth.currentOrgId === null || auth.isOrgOwner)
 
+const quotaCardRef = ref<InstanceType<typeof DefaultModelQuotaCard> | null>(null)
 const configs = ref<ModelConfig[]>([])
 const loading = ref(false)
 const saving = ref(false)
@@ -280,6 +284,7 @@ async function handleSubmit(): Promise<void> {
     }
     dialogVisible.value = false
     await loadConfigs()
+    await quotaCardRef.value?.refresh()
   } finally {
     saving.value = false
   }
@@ -297,6 +302,7 @@ async function handleSetDefault(row: ModelConfig): Promise<void> {
   await updateModelConfig(row.id, { is_default: true })
   ElMessage.success('已设为默认')
   await loadConfigs()
+  await quotaCardRef.value?.refresh()
 }
 
 /** 删除 */
@@ -311,13 +317,15 @@ async function handleDelete(row: ModelConfig): Promise<void> {
   await deleteModelConfig(row.id)
   ElMessage.success('删除成功')
   await loadConfigs()
+  await quotaCardRef.value?.refresh()
 }
 
-// 切换工作区时重新加载对应范围的模型配置
+// 切换工作区时重新加载对应范围的模型配置与默认模型额度状态
 watch(
   () => auth.currentOrgId,
   () => {
     loadConfigs()
+    quotaCardRef.value?.refresh()
   },
 )
 

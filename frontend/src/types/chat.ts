@@ -36,11 +36,24 @@ export interface Source {
   org_id?: number | null
 }
 
+/** 模型来源 */
+export type ModelSource = 'personal' | 'org' | 'system_default'
+
+/** 对话返回 / SSE done 中的额度摘要 */
+export interface QuotaSnapshot {
+  daily_remaining: number | null
+  monthly_remaining: number | null
+  total_remaining: number | null
+  blocked: boolean
+}
+
 /** 对话返回体 */
 export interface ChatReply {
   conversation_id: number
   reply: string
   sources: Source[] | null
+  model_source?: ModelSource | null
+  quota?: QuotaSnapshot | null
 }
 
 /** SSE 事件类型 */
@@ -54,6 +67,8 @@ export interface StreamEventData {
   text?: string
   conversation_id?: number
   usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null
+  model_source?: ModelSource | null
+  quota?: QuotaSnapshot | null
   message?: string
 }
 

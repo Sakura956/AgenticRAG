@@ -10,6 +10,7 @@ from app.runtime import (
     auth_routes,#登录、注册 `/auth`
     chat_routes,#对话接口，包含 SSE 流式问答 `/chat`、`/chat/stream`
     conversation_routes,#会话管理 `/conversations`
+    default_model_routes,#用户端默认模型额度状态 `/default-model`
     document_routes,#文档上传、删除、查询 `/documents`
     folder_routes,#知识库文件夹 CRUD `/folders`
     model_config_routes,#LLM/Embedding 模型配置管理 `/model‑configs`
@@ -45,6 +46,7 @@ app.include_router(chat_routes.router)
 app.include_router(organization_routes.router)
 app.include_router(organization_routes.invites_router)
 app.include_router(notification_routes.router)
+app.include_router(default_model_routes.router)
 app.include_router(admin_routes.router)
 
 

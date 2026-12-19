@@ -9,6 +9,8 @@
 import asyncio
 import logging
 from collections.abc import AsyncIterator
+from contextlib import aclosing
+from dataclasses import dataclass, field
 
 from fastapi import HTTPException, status
 from langchain_core.messages import (
@@ -18,7 +20,6 @@ from langchain_core.messages import (
     SystemMessage,
     trim_messages,
 )
-from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,6 +29,8 @@ from app.repo.repositories.conversation_repo import ConversationRepo
 from app.repo.crypto import decrypt_secret
 from app.repo.clients.llm_client import ChatClient, content_to_text, usage_to_dict
 from app.repo.repositories.model_config_repo import ModelConfigRepo
+from app.repo.repositories.system_default_model_repo import SystemDefaultModelRepo
+from app.repo.repositories.user_repo import UserRepo
 from app.repo.db.models import ChatMessage, Conversation
 from app.service.agent_graph import build_rag_graph, run_rag_graph
 from app.service.context_builder import (
@@ -37,16 +40,20 @@ from app.service.context_builder import (
 )
 from app.service.organization_service import OrganizationService
 from app.service.prompts import REWRITE_SYSTEM, SYSTEM_PROMPT, is_followup
+from app.service.quota_service import QuotaService, UsageCollector, messages_text
 from app.service.retrieval_service import RetrievalService
+from app.types.auth import UserRole
 from app.types.scope import KnowledgeScope
 from app.types.chat import (
     ChatMessageResponse,
     ChatRequest,
     ChatResponse,
     MessageRole,
+    QuotaSnapshot,
     Source,
 )
 from app.types.conversation import ConversationCreate, ConversationResponse
+from app.types.default_model import ModelSource, ResolvedChatModel
 from app.types.web import WebResult
 
 logger = logging.getLogger(__name__)
@@ -59,6 +66,28 @@ _is_followup = is_followup
 
 # 流式空闲多久发心跳（秒）
 _HEARTBEAT_INTERVAL = 15.0
+
+
+def _config_usable(config) -> bool:
+    """模型配置是否完整可用（base_url / api_key / model_name 都非空）。"""
+    return bool(
+        config is not None
+        and config.base_url
+        and config.api_key_encrypted
+        and config.model_name
+    )
+
+
+@dataclass
+class _RoundMeter:
+    """一轮对话的计量上下文：仅系统默认模型且非管理员时 active=True。"""
+
+    user_id: int
+    active: bool
+    request_mode: str
+    collector: UsageCollector = field(default_factory=UsageCollector)
+    # 本轮用量是否已经随对话提交（或已走独立事务记账），避免重复记账
+    committed: bool = False
 
 
 def _conversation_to_response(conv: Conversation) -> ConversationResponse:
@@ -135,28 +164,32 @@ class ChatService:
 
     async def chat(self, user_id: int, req: ChatRequest) -> ChatResponse:
         """处理一轮对话（带多轮记忆），非流式。"""
-        conversation = await self._resolve_conversation(
-            user_id, req.conversation_id, req.message
-        )
-        scopes = await self._resolve_kb_scopes(user_id, req) if req.use_kb else None
-        client = await self._build_chat_client(
+        # 模型解析与额度预检必须早于会话创建 / 加载，额度不足时不留任何会话与消息
+        resolved = await self._resolve_chat_model(
             user_id,
             org_id=req.org_id if req.use_kb and req.kb_scope in ("org", "both") else None,
+        )
+        meter = await self._precheck_and_meter(user_id, resolved, "sync")
+        scopes = await self._resolve_kb_scopes(user_id, req) if req.use_kb else None
+        conversation = await self._resolve_conversation(
+            user_id, req.conversation_id, req.message
         )
         history = await self._load_history(user_id, conversation.id)
 
         try:
             if req.use_kb:
                 return await self._chat_with_kb(
-                    user_id, req, conversation, client, history, scopes
+                    user_id, req, conversation, resolved, history, scopes, meter
                 )
             return await self._chat_plain(
-                user_id, req, conversation, client, history
+                user_id, req, conversation, resolved, history, meter
             )
         except HTTPException:
             raise
         except Exception as exc:  # noqa: BLE001 - 模型调用失败统一回滚并转 502
             await self.db.rollback()
+            # 失败前已发生的默认模型调用（如改写成功但生成失败）仍按已采集用量记账
+            await self._record_usage_isolated(meter, conversation.id, resolved.model_name)
             logger.exception("对话调用失败 conversation_id=%s", conversation.id)
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
@@ -170,36 +203,50 @@ class ChatService:
 
         事件类型保持阶段 5 的契约：status | sources | token | done | error | heartbeat。
         """
+        meter = _RoundMeter(user_id=user_id, active=False, request_mode="stream")
+        conversation_id: int | None = None
+        model_name: str | None = None
         try:
-            conversation = await self._resolve_conversation(
-                user_id, req.conversation_id, req.message
-            )
-            scopes = await self._resolve_kb_scopes(user_id, req) if req.use_kb else None
-            client = await self._build_chat_client(
+            resolved = await self._resolve_chat_model(
                 user_id,
                 org_id=req.org_id if req.use_kb and req.kb_scope in ("org", "both") else None,
             )
+            model_name = resolved.model_name
+            meter = await self._precheck_and_meter(user_id, resolved, "stream")
+            scopes = await self._resolve_kb_scopes(user_id, req) if req.use_kb else None
+            conversation = await self._resolve_conversation(
+                user_id, req.conversation_id, req.message
+            )
+            conversation_id = conversation.id
             history = await self._load_history(user_id, conversation.id)
 
             if req.use_kb:
                 source = self._rag_events(
-                    user_id, req, conversation, client, history, scopes
+                    user_id, req, conversation, resolved, history, scopes, meter
                 )
             else:
                 source = self._plain_events(
-                    user_id, req, conversation, client, history
+                    user_id, req, conversation, resolved, history, meter
                 )
 
-            async for event in self._stream_with_heartbeat(source):
-                yield event
+            # aclosing 保证客户端断开时内层事件流立即收尾，从而触发用量上报与记账
+            async with aclosing(self._stream_with_heartbeat(source)) as stream:
+                async for event in stream:
+                    yield event
 
         except HTTPException as exc:
             await self.db.rollback()
+            await self._record_usage_isolated(meter, conversation_id, model_name)
             yield {"type": "error", "data": {"message": exc.detail}}
         except Exception:  # noqa: BLE001 - 流式失败不抛栈，转为 error 事件
             await self.db.rollback()
+            await self._record_usage_isolated(meter, conversation_id, model_name)
             logger.exception("流式对话失败")
             yield {"type": "error", "data": {"message": "流式对话失败，请稍后重试"}}
+        finally:
+            # 客户端中途断开 / 生成器被关闭：正常路径已完成提交，这里只处理未提交的中断场景
+            if not meter.committed:
+                await self._record_usage_isolated(meter, conversation_id, model_name)
 
     # ---- 非流式：两条 LCEL / LangGraph 路径 --------------------------------
 
@@ -208,33 +255,54 @@ class ChatService:
         user_id: int,
         req: ChatRequest,
         conversation: Conversation,
-        client: ChatClient,
+        resolved: ResolvedChatModel,
         history: list[BaseMessage],
+        meter: _RoundMeter,
     ) -> ChatResponse:
         """纯 LLM 对话路径（不使用知识库）。"""
+        client = resolved.client
+        collector = meter.collector if meter.active else None
         current = req.message
         if history and is_followup(req.message):
-            current = await self._rewrite_followup(client, history, req.message)
+            current = await self._rewrite_followup(
+                client, history, req.message, collector=collector
+            )
 
         chain = self._build_chat_chain(client, SYSTEM_PROMPT, temperature=0.7)
         response = await chain.ainvoke({"history": history, "question": current})
-        reply = content_to_text(response.content)
-        if not reply:
-            reply = "抱歉，模型没有返回有效内容，请稍后重试。"
+        raw_reply = content_to_text(response.content)
+        reply = raw_reply or "抱歉，模型没有返回有效内容，请稍后重试。"
+        if meter.active:
+            prompt_text = self._prompt_text(SYSTEM_PROMPT, history, current)
+            usage = usage_to_dict(response) if hasattr(response, "usage_metadata") else None
+            meter.collector.add(usage, prompt_text, raw_reply)
 
+        quota_snapshot = await self._finalize_metering(
+            meter, conversation.id, resolved.model_name
+        )
         await self._persist(conversation.id, user_id, req.message, reply, None)
-        return ChatResponse(conversation_id=conversation.id, reply=reply, sources=None)
+        meter.committed = True
+        return ChatResponse(
+            conversation_id=conversation.id,
+            reply=reply,
+            sources=None,
+            model_source=resolved.source.value,
+            quota=quota_snapshot,
+        )
 
     async def _chat_with_kb(
         self,
         user_id: int,
         req: ChatRequest,
         conversation: Conversation,
-        client: ChatClient,
+        resolved: ResolvedChatModel,
         history: list[BaseMessage],
         scopes: list[KnowledgeScope] | None = None,
+        meter: _RoundMeter | None = None,
     ) -> ChatResponse:
         """RAG 路径：LangGraph 状态机完成改写 / 检索 / 兜底 / 生成。"""
+        client = resolved.client
+        collector = meter.collector if meter and meter.active else None
         retrieval = RetrievalService(self.db)
         folder = await retrieval.resolve_folder(user_id, req.folder_id, scopes)
         rewrite_chain = self._build_rewrite_chain(
@@ -251,14 +319,26 @@ class ChatService:
             history=history,
             rewrite_chain=rewrite_chain,
             scopes=scopes,
+            usage_collector=collector,
         )
 
         reply = result.get("answer") or "抱歉，模型没有返回有效内容，请稍后重试。"
         sources: list[Source] = result.get("sources") or []
         snapshot = source_snapshot(sources) if sources else None
+        quota_snapshot = None
+        if meter is not None:
+            quota_snapshot = await self._finalize_metering(
+                meter, conversation.id, resolved.model_name
+            )
         await self._persist(conversation.id, user_id, req.message, reply, snapshot)
+        if meter is not None:
+            meter.committed = True
         return ChatResponse(
-            conversation_id=conversation.id, reply=reply, sources=sources
+            conversation_id=conversation.id,
+            reply=reply,
+            sources=sources,
+            model_source=resolved.source.value,
+            quota=quota_snapshot,
         )
 
     # ---- 流式事件生成 -----------------------------------------------------
@@ -268,33 +348,53 @@ class ChatService:
         user_id: int,
         req: ChatRequest,
         conversation: Conversation,
-        client: ChatClient,
+        resolved: ResolvedChatModel,
         history: list[BaseMessage],
+        meter: _RoundMeter,
     ) -> AsyncIterator[dict]:
         """普通对话的 SSE 事件流。"""
+        client = resolved.client
+        collector = meter.collector if meter.active else None
         current = req.message
         if history and is_followup(req.message):
-            current = await self._rewrite_followup(client, history, req.message)
+            current = await self._rewrite_followup(
+                client, history, req.message, collector=collector
+            )
 
         chain = self._build_chat_chain(client, SYSTEM_PROMPT, temperature=0.7)
         yield {"type": "status", "data": {"stage": "generating"}}
 
+        prompt_text = self._prompt_text(SYSTEM_PROMPT, history, current)
         parts: list[str] = []
         usage = None
-        async for chunk in chain.astream({"history": history, "question": current}):
-            chunk_usage = usage_to_dict(chunk)
-            if chunk_usage is not None:
-                usage = chunk_usage
-            text = content_to_text(chunk.content)
-            if text:
-                parts.append(text)
-                yield {"type": "token", "data": {"text": text}}
+        try:
+            async for chunk in chain.astream({"history": history, "question": current}):
+                chunk_usage = usage_to_dict(chunk)
+                if chunk_usage is not None:
+                    usage = chunk_usage
+                text = content_to_text(chunk.content)
+                if text:
+                    parts.append(text)
+                    yield {"type": "token", "data": {"text": text}}
+        finally:
+            # 正常结束、异常或客户端断开都上报一次生成调用（无 usage 时按已生成文本估算）
+            if collector is not None:
+                collector.add(usage, prompt_text, "".join(parts))
 
         reply = "".join(parts) or "抱歉，模型没有返回有效内容，请稍后重试。"
+        quota_snapshot = await self._finalize_metering(
+            meter, conversation.id, resolved.model_name
+        )
         await self._persist(conversation.id, user_id, req.message, reply, None)
+        meter.committed = True
         yield {
             "type": "done",
-            "data": {"conversation_id": conversation.id, "usage": usage},
+            "data": {
+                "conversation_id": conversation.id,
+                "usage": usage,
+                "model_source": resolved.source.value,
+                "quota": self._quota_to_dict(quota_snapshot),
+            },
         }
 
     async def _rag_events(
@@ -302,13 +402,16 @@ class ChatService:
         user_id: int,
         req: ChatRequest,
         conversation: Conversation,
-        client: ChatClient,
+        resolved: ResolvedChatModel,
         history: list[BaseMessage],
         scopes: list[KnowledgeScope] | None = None,
+        meter: _RoundMeter | None = None,
     ) -> AsyncIterator[dict]:
         """RAG 路径的 SSE 事件流：LangGraph 的 updates 发 sources，messages 发 token。"""
         yield {"type": "status", "data": {"stage": "retrieving"}}
 
+        client = resolved.client
+        collector = meter.collector if meter and meter.active else None
         retrieval = RetrievalService(self.db)
         folder = await retrieval.resolve_folder(user_id, req.folder_id, scopes)
         rewrite_chain = self._build_rewrite_chain(
@@ -324,6 +427,7 @@ class ChatService:
             history=history,
             rewrite_chain=rewrite_chain,
             scopes=scopes,
+            usage_collector=collector,
         )
 
         final_answer = ""
@@ -403,12 +507,24 @@ class ChatService:
 
         final_answer = final_answer or "抱歉，模型没有返回有效内容，请稍后重试。"
         snapshot = source_snapshot(final_sources) if final_sources else None
+        quota_snapshot = None
+        if meter is not None:
+            quota_snapshot = await self._finalize_metering(
+                meter, conversation.id, resolved.model_name
+            )
         await self._persist(
             conversation.id, user_id, req.message, final_answer, snapshot
         )
+        if meter is not None:
+            meter.committed = True
         yield {
             "type": "done",
-            "data": {"conversation_id": conversation.id, "usage": usage},
+            "data": {
+                "conversation_id": conversation.id,
+                "usage": usage,
+                "model_source": resolved.source.value,
+                "quota": self._quota_to_dict(quota_snapshot),
+            },
         }
 
     async def _stream_with_heartbeat(
@@ -444,6 +560,11 @@ class ChatService:
         finally:
             if not task.done():
                 task.cancel()
+                # 等待生产者收尾，保证源生成器的 finally（用量上报）能执行完
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                    pass
 
     # ---- LangChain 链构建 -------------------------------------------------
 
@@ -463,7 +584,7 @@ class ChatService:
 
     @staticmethod
     def _build_rewrite_chain(client: ChatClient, context_note: str | None = None):
-        """追问改写链：Prompt → ChatModel → StrOutputParser。"""
+        """追问改写链：Prompt → ChatModel（返回 AIMessage，便于提取 usage）。"""
         system = REWRITE_SYSTEM
         if context_note:
             # 文件夹描述来自用户输入，可能含 {}；ChatPromptTemplate 会把它当变量解析，
@@ -477,7 +598,25 @@ class ChatService:
                 ("human", "{question}"),
             ]
         )
-        return prompt | client.as_runnable().bind(temperature=0.0) | StrOutputParser()
+        return prompt | client.as_runnable().bind(temperature=0.0)
+
+    @staticmethod
+    def _prompt_text(
+        system_prompt: str, history: list[BaseMessage], question: str
+    ) -> str:
+        """拼出本次调用的输入文本，仅在 provider 未返回 usage 时用于估算。"""
+        parts = [system_prompt]
+        if history:
+            parts.append(messages_text(list(history)))
+        parts.append(question)
+        return "\n".join(parts)
+
+    @staticmethod
+    def _quota_to_dict(snapshot: QuotaSnapshot | None) -> dict | None:
+        """把额度摘要转成 SSE 事件 data 里的 quota 字段。"""
+        if snapshot is None:
+            return None
+        return snapshot.model_dump()
 
     # ---- 记忆 / 持久化 / 客户端 -------------------------------------------
 
@@ -539,35 +678,143 @@ class ChatService:
             return [org_scope]
         return [KnowledgeScope.personal(user_id), org_scope]
 
-    async def _build_chat_client(
+    async def _is_admin_user(self, user_id: int) -> bool:
+        """当前用户是否系统超级管理员（用量额度豁免）。"""
+        user = await UserRepo(self.db).get_by_id(user_id)
+        return user is not None and user.role == UserRole.SUPER_ADMIN.value
+
+    async def _precheck_and_meter(
+        self, user_id: int, resolved: ResolvedChatModel, request_mode: str
+    ) -> _RoundMeter:
+        """系统默认模型：先做额度预检，再创建本轮计量上下文；自有模型不校验不计量。"""
+        active = False
+        if resolved.source == ModelSource.SYSTEM_DEFAULT:
+            is_admin = await self._is_admin_user(user_id)
+            await QuotaService(self.db).ensure_allowed(
+                user_id, is_admin=is_admin, model_source=resolved.source
+            )
+            active = not is_admin
+        return _RoundMeter(
+            user_id=user_id,
+            active=active,
+            request_mode=request_mode,
+            collector=UsageCollector(),
+        )
+
+    async def _finalize_metering(
+        self, meter: _RoundMeter, conversation_id: int | None, model_name: str | None
+    ) -> QuotaSnapshot | None:
+        """正常路径记账：写入用量流水与计数器（随对话事务提交），并返回剩余额度摘要。"""
+        if not meter.active or meter.collector.calls == 0:
+            return None
+        quota_service = QuotaService(self.db)
+        await quota_service.record_usage(
+            user_id=meter.user_id,
+            usage=meter.collector,
+            conversation_id=conversation_id,
+            mode=meter.request_mode,
+            model_name=model_name,
+        )
+        return await quota_service.snapshot(meter.user_id)
+
+    async def _record_usage_isolated(
+        self,
+        meter: _RoundMeter,
+        conversation_id: int | None,
+        model_name: str | None,
+    ) -> None:
+        """异常 / 取消路径的 best-effort 记账：回滚未提交事务后用独立事务写入用量。
+
+        记账失败只记录日志，不影响主流程错误返回。
+        """
+        if not meter.active or meter.collector.calls == 0 or meter.committed:
+            return
+        # 先标记已处理，避免 except 与 finally 重复记账
+        meter.committed = True
+        try:
+            await self.db.rollback()
+        except Exception:  # noqa: BLE001 - 回滚失败也继续尝试记账
+            logger.warning("回滚未提交对话事务失败", exc_info=True)
+        try:
+            await QuotaService(self.db).record_usage(
+                user_id=meter.user_id,
+                usage=meter.collector,
+                conversation_id=conversation_id,
+                mode=meter.request_mode,
+                model_name=model_name,
+            )
+            await self.db.commit()
+        except Exception:  # noqa: BLE001 - 记账失败不影响主流程
+            logger.warning(
+                "默认模型用量记账失败 user_id=%s conversation_id=%s",
+                meter.user_id,
+                conversation_id,
+                exc_info=True,
+            )
+            try:
+                await self.db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def _resolve_chat_model(
         self, user_id: int, org_id: int | None = None
-    ) -> ChatClient:
-        """构建 Chat 客户端：个人默认配置 → 组织默认配置（若适用）→ 系统默认。"""
+    ) -> ResolvedChatModel:
+        """解析本轮使用的模型：个人默认 → 组织默认（若适用）→ 系统默认 → 400。
+
+        不再回退 .env 的 DEFAULT_LLM_*；系统默认模型每次实时查库，清空后立即失效。
+        """
         settings = get_settings()
         repo = ModelConfigRepo(self.db)
         config = await repo.get_default(user_id)
-        if not (config is not None and config.base_url and config.api_key_encrypted and config.model_name):
-            config = await repo.get_default(user_id, org_id) if org_id is not None else None
-        if config is not None and config.base_url and config.api_key_encrypted and config.model_name:
-            return ChatClient(
-                base_url=config.base_url,
-                api_key=decrypt_secret(config.api_key_encrypted),
-                model=config.model_name,
-                stream_usage=settings.LLM_STREAM_USAGE,
+        if _config_usable(config):
+            return ResolvedChatModel(
+                client=ChatClient(
+                    base_url=config.base_url,
+                    api_key=decrypt_secret(config.api_key_encrypted),
+                    model=config.model_name,
+                    stream_usage=settings.LLM_STREAM_USAGE,
+                ),
+                source=ModelSource.PERSONAL,
+                model_name=config.model_name,
             )
 
-        if settings.DEFAULT_LLM_BASE_URL and settings.DEFAULT_LLM_API_KEY and settings.DEFAULT_LLM_MODEL:
-            return ChatClient(
-                base_url=settings.DEFAULT_LLM_BASE_URL,
-                api_key=settings.DEFAULT_LLM_API_KEY,
-                model=settings.DEFAULT_LLM_MODEL,
-                stream_usage=settings.LLM_STREAM_USAGE,
+        if org_id is not None:
+            config = await repo.get_default(user_id, org_id)
+            if _config_usable(config):
+                return ResolvedChatModel(
+                    client=ChatClient(
+                        base_url=config.base_url,
+                        api_key=decrypt_secret(config.api_key_encrypted),
+                        model=config.model_name,
+                        stream_usage=settings.LLM_STREAM_USAGE,
+                    ),
+                    source=ModelSource.ORG,
+                    model_name=config.model_name,
+                )
+
+        system_config = await SystemDefaultModelRepo(self.db).get()
+        if _config_usable(system_config):
+            return ResolvedChatModel(
+                client=ChatClient(
+                    base_url=system_config.base_url,
+                    api_key=decrypt_secret(system_config.api_key_encrypted),
+                    model=system_config.model_name,
+                    stream_usage=settings.LLM_STREAM_USAGE,
+                ),
+                source=ModelSource.SYSTEM_DEFAULT,
+                model_name=system_config.model_name,
             )
 
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="请先在「模型配置」中创建并设默认的 Chat 模型，或在 .env 配置系统默认模型",
+            detail="请先在「模型配置」中创建并设默认的 Chat 模型，或联系系统管理员配置系统默认模型",
         )
+
+    async def _build_chat_client(
+        self, user_id: int, org_id: int | None = None
+    ) -> ChatClient:
+        """兼容旧调用方：只返回模型解析得到的 ChatClient。"""
+        return (await self._resolve_chat_model(user_id, org_id=org_id)).client
 
     async def _resolve_conversation(
         self, user_id: int, conversation_id: int | None, first_message: str
@@ -595,11 +842,25 @@ class ChatService:
         history: list[BaseMessage],
         question: str,
         context_note: str | None = None,
+        collector: UsageCollector | None = None,
     ) -> str:
         """调用 LLM 把指代不明的追问改写为独立问题。"""
         chain = self._build_rewrite_chain(client, context_note)
-        rewritten = await chain.ainvoke({"history": history, "question": question})
-        return (rewritten or question).strip() or question
+        result = await chain.ainvoke({"history": history, "question": question})
+        if isinstance(result, str):
+            text = result
+            usage = None
+        else:
+            text = content_to_text(getattr(result, "content", result))
+            usage = usage_to_dict(result)
+        rewritten = (text or question).strip() or question
+        if collector is not None:
+            system = REWRITE_SYSTEM
+            if context_note:
+                system += f"\n\n当前检索范围的领域背景：{context_note}"
+            prompt_text = self._prompt_text(system, history, question)
+            collector.add(usage, prompt_text, text or "")
+        return rewritten
 
     # ---- 兼容旧测试 / 旧调用方的静态工具 ---------------------------------
 
